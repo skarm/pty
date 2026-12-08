@@ -98,6 +98,12 @@ func (p *terminalProbe) mark() int {
 	return len(p.data)
 }
 
+func (p *terminalProbe) output() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return string(p.data)
+}
+
 func (p *terminalProbe) expect(ctx context.Context, after int, pattern []byte) error {
 	for {
 		p.mu.Lock()

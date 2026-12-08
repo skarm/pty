@@ -35,10 +35,7 @@ func TestTerminalMode(t *testing.T) {
 	if err := probe.expect(ctx, 0, []byte("RECEIVED:Q")); err != nil {
 		t.Fatal(err)
 	}
-	probe.mu.Lock()
-	data := string(probe.data)
-	probe.mu.Unlock()
-	if data != "RECEIVED:Q" {
+	if data := probe.output(); data != "RECEIVED:Q" {
 		t.Fatalf("unexpected echo or data: %q", data)
 	}
 	if _, err := term.Write([]byte("x")); err != nil {
