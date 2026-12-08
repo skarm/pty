@@ -4,8 +4,9 @@ A Go library for Unix pseudo-terminals and Windows ConPTY, with one
 `Terminal` / `Process` API.
 
 This repository is a fork of [creack/pty](https://github.com/creack/pty).
-It uses the import path `github.com/skarm/pty` and retains the upstream
-[MIT license](LICENSE).
+It uses the import path `github.com/skarm/pty` and retains the upstream MIT
+license. The [license file](LICENSE) also contains the Go BSD terms for the
+Solaris assembly.
 
 ## Install
 

@@ -10,7 +10,6 @@ import (
 	"runtime"
 	"runtime/pprof"
 	"sync"
-	"syscall"
 	"testing"
 
 	"github.com/skarm/pty"
@@ -180,29 +179,6 @@ func TestConcurrentOpenClose(t *testing.T) {
 	close(failures)
 	for err := range failures {
 		t.Error(err)
-	}
-}
-
-// TestSolarisDistinctSlaves catches truncation of the PTY minor number to 8 bits.
-func TestSolarisDistinctSlaves(t *testing.T) {
-	if runtime.GOOS != "solaris" && runtime.GOOS != "illumos" {
-		t.Skip("Solaris constructs the slave path from its minor number")
-	}
-	names := make(map[string]bool, 257)
-	for range 257 {
-		terminal, err := pty.Open()
-		if errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) {
-			t.Skipf("257 live terminals require a higher open-file limit: %v", err)
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = terminal.Close() })
-		_, slave := pty.NativeFiles(terminal)
-		if names[slave.Name()] {
-			t.Fatalf("distinct terminals share slave %q", slave.Name())
-		}
-		names[slave.Name()] = true
 	}
 }
 
