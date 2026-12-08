@@ -4,11 +4,44 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"testing"
 	"time"
 
+	"golang.org/x/sys/windows"
+
 	"github.com/skarm/pty"
 )
+
+func TestOpenWithSizeSetsChildTerminalSize(t *testing.T) {
+	testOpenWithSizeSetsChildTerminalSize(t, pty.Winsize{Rows: 37, Cols: 97})
+}
+
+func TestOpenWithSizeChild(t *testing.T) {
+	if fixtureMode("PTY_INITIAL_SIZE_CHILD") != "1" {
+		return
+	}
+	var info windows.ConsoleScreenBufferInfo
+	if err := windows.GetConsoleScreenBufferInfo(windows.Handle(os.Stdout.Fd()), &info); err != nil {
+		t.Fatal(err)
+	}
+	reportInitialTerminalSize(t, pty.Winsize{
+		Rows: uint16(info.Window.Bottom - info.Window.Top + 1),
+		Cols: uint16(info.Window.Right - info.Window.Left + 1),
+	})
+}
+
+func TestOpenWithSizeRejectsWindowsPixelSize(t *testing.T) {
+	for _, size := range []pty.Winsize{{Rows: 37, Cols: 97, X: 1}, {Rows: 37, Cols: 97, Y: 1}} {
+		term, err := pty.OpenWithSize(size)
+		if term != nil {
+			_ = term.Close()
+		}
+		if term != nil || !errors.Is(err, pty.ErrUnsupported) {
+			t.Errorf("OpenWithSize(%+v) = %v, %v, want nil terminal and ErrUnsupported", size, term, err)
+		}
+	}
+}
 
 func TestTerminalResizeRejectsPixels(t *testing.T) {
 	for _, tc := range []struct {

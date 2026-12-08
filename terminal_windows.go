@@ -53,7 +53,7 @@ func openTerminal(size Winsize) (terminalDriver, error) {
 
 	var console windows.Handle
 
-	coord := windows.Coord{X: int16(size.Cols), Y: int16(size.Rows)} // #nosec G115 -- Open supplies the fixed 80-column, 24-row default.
+	coord := windows.Coord{X: int16(size.Cols), Y: int16(size.Rows)} // #nosec G115 -- OpenWithSize bounds both dimensions.
 	if err := windows.CreatePseudoConsole(coord, inputChild, outputChild, 0, &console); err != nil {
 		_ = input.Close()
 		_ = output.Close()

@@ -16,8 +16,39 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/skarm/pty"
 )
+
+func TestOpenWithSizeSetsChildTerminalSize(t *testing.T) {
+	testOpenWithSizeSetsChildTerminalSize(t, pty.Winsize{Rows: 37, Cols: 97, X: 640, Y: 480})
+}
+
+func TestOpenWithSizeChild(t *testing.T) {
+	if fixtureMode("PTY_INITIAL_SIZE_CHILD") != "1" {
+		return
+	}
+	size, err := unix.IoctlGetWinsize(int(os.Stdout.Fd()), unix.TIOCGWINSZ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reportInitialTerminalSize(t, pty.Winsize{Rows: size.Row, Cols: size.Col, X: size.Xpixel, Y: size.Ypixel})
+}
+
+func TestOpenWithSizeAcceptsUnixBounds(t *testing.T) {
+	for _, want := range []pty.Winsize{{Rows: 1, Cols: 32767}, {Rows: 32767, Cols: 1}} {
+		term, err := pty.OpenWithSize(want)
+		if err != nil {
+			t.Fatalf("OpenWithSize(%+v): %v", want, err)
+		}
+		got, err := pty.NativeSlaveSize(term)
+		closeErr := term.Close()
+		if err != nil || got != want || closeErr != nil {
+			t.Errorf("slave size = %+v, %v, want %+v, Close error=%v", got, err, want, closeErr)
+		}
+	}
+}
 
 func TestReadDeadline(t *testing.T) {
 	term, master := openPollableTerminal(t)

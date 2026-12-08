@@ -52,11 +52,22 @@ type terminalDriver interface {
 }
 
 // Open creates a terminal with 80 columns and 24 rows on Unix or Windows.
-// Call [Terminal.Resize] before [Terminal.Start] to select another initial size.
+// Use [OpenWithSize] to select another initial size.
 // Windows requires ConPTY (Windows 10 1809 or later).
 // On Darwin, Open fails if the master cannot be registered with Go's poller.
 func Open() (*Terminal, error) {
-	driver, err := openTerminal(Winsize{Rows: 24, Cols: 80})
+	return OpenWithSize(Winsize{Rows: 24, Cols: 80})
+}
+
+// OpenWithSize creates a terminal with the given initial dimensions.
+// Rows and Cols must be between 1 and 32767. On Windows, nonzero X or Y
+// returns ErrUnsupported. Platform requirements are the same as for [Open].
+func OpenWithSize(size Winsize) (*Terminal, error) {
+	if err := validateTerminalSize(size); err != nil {
+		return nil, err
+	}
+
+	driver, err := openTerminal(size)
 	if err != nil {
 		return nil, err
 	}

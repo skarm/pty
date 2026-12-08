@@ -33,6 +33,78 @@ func TestOpen(t *testing.T) {
 	}
 }
 
+func TestOpenWithSize(t *testing.T) {
+	want := pty.Winsize{Rows: 37, Cols: 97}
+	term, err := pty.OpenWithSize(want)
+	if err != nil {
+		t.Fatalf("OpenWithSize(%+v): %v", want, err)
+	}
+	t.Cleanup(func() {
+		if err := term.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	})
+	if got, err := term.Size(); err != nil || got != want {
+		t.Fatalf("Size immediately after OpenWithSize = %+v, %v, want %+v", got, err, want)
+	}
+}
+
+func TestOpenWithSizeRejectsInvalidDimensions(t *testing.T) {
+	for _, size := range []pty.Winsize{{Rows: 0, Cols: 80}, {Rows: 24, Cols: 0}, {Rows: 32768, Cols: 80}, {Rows: 24, Cols: 32768}} {
+		term, err := pty.OpenWithSize(size)
+		if term != nil {
+			_ = term.Close()
+		}
+		if term != nil || err == nil {
+			t.Errorf("OpenWithSize(%+v) = %v, %v, want nil terminal and a validation error", size, term, err)
+		}
+	}
+}
+
+func testOpenWithSizeSetsChildTerminalSize(t *testing.T, want pty.Winsize) {
+	t.Helper()
+	term, err := pty.OpenWithSize(want)
+	if err != nil {
+		t.Fatalf("OpenWithSize(%+v): %v", want, err)
+	}
+	t.Cleanup(func() { _ = term.Close() })
+	path, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	command := pty.Command{
+		Path: path,
+		Args: fixtureArgs("TestOpenWithSizeChild"),
+		Env:  append(os.Environ(), "PTY_INITIAL_SIZE_CHILD=1"),
+	}
+	process, err := term.Start(ctx, command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = process.Kill(); _, _ = process.Wait() })
+	probe := newTerminalProbe(t, term)
+	marker := fmt.Appendf(nil, "PTY_INITIAL_SIZE:%d:%d:%d:%d;", want.Rows, want.Cols, want.X, want.Y)
+	if err := probe.expect(ctx, 0, marker); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(term, "done\r"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := process.Wait(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func reportInitialTerminalSize(t *testing.T, size pty.Winsize) {
+	t.Helper()
+	fmt.Printf("PTY_INITIAL_SIZE:%d:%d:%d:%d;\n", size.Rows, size.Cols, size.X, size.Y)
+	if _, err := bufio.NewReader(os.Stdin).ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestTerminalResizeBounds(t *testing.T) {
 	for _, tc := range []struct {
 		name string

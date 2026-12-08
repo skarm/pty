@@ -22,9 +22,9 @@ go get github.com/skarm/pty
 terminal, err := pty.Open()
 ```
 
-`Open()` creates a terminal with 80 columns and 24 rows. Call `Resize` before
-`Start` when the child needs a different initial size. `Terminal` implements
-`io.ReadWriteCloser` and has:
+`Open()` creates a terminal with 80 columns and 24 rows. Use
+`OpenWithSize(Winsize{Rows: 40, Cols: 120})` to select a different initial size.
+`Terminal` implements `io.ReadWriteCloser` and has:
 
 - `Start(ctx, Command) (*Process, error)` — attach one child process.
 - `Resize(Winsize) error` — change terminal dimensions.
