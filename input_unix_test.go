@@ -21,12 +21,6 @@ import (
 )
 
 func TestTerminalSendEOFUsesCurrentMode(t *testing.T) {
-	terminal := newTerminal(t)
-	_, slave := pty.NativeFiles(terminal)
-	raw, err := slave.SyscallConn()
-	if err != nil {
-		t.Fatal(err)
-	}
 	var zeroEOFError error
 	if testEOFDisabled == 0 {
 		zeroEOFError = pty.ErrUnsupported
@@ -36,49 +30,103 @@ func TestTerminalSendEOFUsesCurrentMode(t *testing.T) {
 		canonical bool
 		value     byte
 		wantErr   error
+		configure func(*unix.Termios)
 	}{
-		{"custom EOF", true, 7, nil},
-		{"zero EOF", true, 0, zeroEOFError},
-		{"raw input", false, 7, pty.ErrUnsupported},
-		{"disabled EOF", true, testEOFDisabled, pty.ErrUnsupported},
+		{"custom EOF", true, 7, nil, nil},
+		{"zero EOF", true, 0, zeroEOFError, nil},
+		{"raw input", false, 7, pty.ErrUnsupported, nil},
+		{"disabled EOF", true, testEOFDisabled, pty.ErrUnsupported, nil},
+		{"unmapped CR", true, '\r', nil, func(settings *unix.Termios) {
+			settings.Iflag &^= unix.ICRNL | unix.IGNCR
+		}},
+		{"CR mapped to NL", true, '\r', pty.ErrUnsupported, func(settings *unix.Termios) {
+			settings.Iflag &^= unix.IGNCR
+			settings.Iflag |= unix.ICRNL
+		}},
+		{"ignored CR", true, '\r', pty.ErrUnsupported, func(settings *unix.Termios) {
+			settings.Iflag |= unix.IGNCR
+		}},
+		{"NL mapped to CR", true, '\n', pty.ErrUnsupported, func(settings *unix.Termios) {
+			settings.Iflag |= unix.INLCR
+		}},
+		{"stripped high bit", true, 0x84, pty.ErrUnsupported, func(settings *unix.Termios) {
+			settings.Iflag |= unix.ISTRIP
+		}},
+		{"flow control", true, 7, pty.ErrUnsupported, func(settings *unix.Termios) {
+			settings.Iflag |= unix.IXON
+			settings.Cc[unix.VSTOP] = 7
+		}},
+		{"flow control disabled", true, 7, nil, func(settings *unix.Termios) {
+			settings.Iflag &^= unix.IXON
+			settings.Cc[unix.VSTOP] = 7
+		}},
+		{"erase", true, 7, pty.ErrUnsupported, func(settings *unix.Termios) {
+			settings.Cc[unix.VERASE] = 7
+		}},
+		{"signal", true, 7, pty.ErrUnsupported, func(settings *unix.Termios) {
+			settings.Lflag |= unix.ISIG
+			settings.Cc[unix.VINTR] = 7
+		}},
+		{"literal next", true, 7, pty.ErrUnsupported, func(settings *unix.Termios) {
+			settings.Lflag |= unix.IEXTEN
+			settings.Cc[unix.VLNEXT] = 7
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			var ioctlErr error
-			if err := raw.Control(func(fd uintptr) {
-				settings, err := unix.IoctlGetTermios(int(fd), testTermiosGet)
-				if err != nil {
-					ioctlErr = err
-					return
-				}
+			terminal := newTerminal(t)
+			_, slave := pty.NativeFiles(terminal)
+			configureInput(t, slave, func(settings *unix.Termios) {
 				settings.Lflag &^= unix.ICANON | unix.ECHO
 				if test.canonical {
 					settings.Lflag |= unix.ICANON
 				}
 				settings.Cc[unix.VEOF] = test.value
-				ioctlErr = unix.IoctlSetTermios(int(fd), testTermiosSet, settings)
-			}); err != nil {
-				t.Fatal(err)
-			}
-			if ioctlErr != nil {
-				t.Fatal(ioctlErr)
-			}
+				if test.configure != nil {
+					test.configure(settings)
+				}
+			})
 			n, err := terminal.SendEOF(context.Background())
 			if !errors.Is(err, test.wantErr) || (err == nil && n != 1) || (err != nil && n != 0) {
 				t.Fatalf("SendEOF = %d, %v; want %v", n, err, test.wantErr)
 			}
 			if err == nil {
-				if err := slave.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
-					t.Fatal(err)
-				}
-				var buffer [1]byte
-				if n, err := slave.Read(buffer[:]); n != 0 || !errors.Is(err, io.EOF) {
-					t.Fatalf("configured EOF was not delivered to slave: %d, %v", n, err)
-				}
-				if err := slave.SetReadDeadline(time.Time{}); err != nil {
-					t.Fatal(err)
-				}
+				expectInputEOF(t, slave)
 			}
 		})
+	}
+}
+
+func configureInput(t *testing.T, slave *os.File, configure func(*unix.Termios)) {
+	t.Helper()
+	raw, err := slave.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ioctlErr error
+	if err := raw.Control(func(fd uintptr) {
+		settings, err := unix.IoctlGetTermios(int(fd), testTermiosGet)
+		if err != nil {
+			ioctlErr = err
+			return
+		}
+		configure(settings)
+		ioctlErr = unix.IoctlSetTermios(int(fd), testTermiosSet, settings)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if ioctlErr != nil {
+		t.Fatal(ioctlErr)
+	}
+}
+
+func expectInputEOF(t *testing.T, slave *os.File) {
+	t.Helper()
+	if err := slave.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var buffer [1]byte
+	if n, err := slave.Read(buffer[:]); n != 0 || !errors.Is(err, io.EOF) {
+		t.Fatalf("configured EOF was not delivered to slave: %d, %v", n, err)
 	}
 }
 

@@ -4,6 +4,7 @@ package pty
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"sync"
@@ -12,6 +13,31 @@ import (
 
 	"golang.org/x/sys/windows"
 )
+
+func TestConPTYInterruptDoesNotWaitForLifecycleLock(t *testing.T) {
+	input, peer, err := conptyPipe(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = input.Close(); _ = windows.CloseHandle(peer) })
+	driver := &windowsTerminal{input: input}
+	driver.started.Store(true)
+	term := &Terminal{driver: driver, writeGate: make(chan struct{}, 1)}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	driver.mu.Lock()
+	defer driver.mu.Unlock()
+	go func() { done <- term.Interrupt(ctx) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Interrupt while lifecycle lock is held: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("Interrupt waited for the lifecycle lock past its deadline")
+	}
+}
 
 // TestCloseConsoleOutput models both synchronous final-frame flushing and a
 // close that returns before its output writer disconnects.

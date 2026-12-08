@@ -23,8 +23,9 @@
 // the terminal or killing its process, and reports partial writes without replay.
 // [Terminal.Interrupt] sends Unix foreground SIGINT or Windows ConPTY Ctrl+C
 // input. [Terminal.SendEOF] sends the current Unix canonical EOF character;
-// Windows ConPTY and Unix raw input return [ErrUnsupported]. Input operations
-// are serialized independently of output reads.
+// Windows ConPTY and Unix noncanonical input return [ErrUnsupported]. Writes and SendEOF
+// are serialized independently of reads. Interrupt joins that queue on Windows
+// and can signal independently of pending writes on Unix.
 //
 // [Process.Wait] reports the exit state independently of output consumption.
 // It may be called repeatedly or concurrently. The child is reaped in the

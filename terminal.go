@@ -46,7 +46,7 @@ type terminalDriver interface {
 	Size() (Winsize, error)
 	Start(context.Context, Command) (*Process, error)
 	SetWriteDeadline(time.Time) error
-	interrupt() error
+	interrupt(context.Context) error
 	eofByte() (byte, error)
 }
 

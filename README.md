@@ -38,7 +38,8 @@ terminal, err := pty.Open()
   Ctrl+C input through Windows ConPTY. With Windows processed input disabled,
   the application receives the Ctrl+C byte instead of a console control event.
 - `SendEOF(ctx) (int, error)` — send the current canonical EOF character on Unix.
-  Raw mode, a disabled EOF character and Windows ConPTY return `ErrUnsupported`.
+  Noncanonical mode, Windows ConPTY, and settings that disable, transform, or
+  repurpose the EOF character return `ErrUnsupported`.
   This operation does not close input or output and does not substitute Ctrl+Z.
 
 `Command` contains `Path`, `Args`, `Dir` and `Env`. `Args` excludes the program
@@ -117,19 +118,23 @@ For an interactive application, service input and output concurrently with
 that can block indefinitely, such as stdin, needs its own cancellation strategy.
 Forward resize notifications by calling `terminal.Resize` with the new size.
 Use `WriteContext` when an individual input operation needs cancellation.
-`Write`, `WriteContext`, `Interrupt` and `SendEOF` are serialized independently
-of output reads. An expired or canceled queued operation does not reach input.
+`Write`, `WriteContext` and `SendEOF` are serialized independently of output
+reads. On Windows, `Interrupt` uses that same queue. On Unix, `Interrupt` can
+send SIGINT while a write is pending. An expired or canceled queued operation
+does not reach input.
 Partial input writes return the reported byte count and are not rolled back;
 do not automatically resend them. A write completed concurrently with
 cancellation may return success. Canceling an input operation leaves the
 terminal available for subsequent writes.
 
 `Interrupt` requests interruption and does not guarantee process exit.
-`SendEOF` writes one configured character; when a Unix canonical line buffer is
-nonempty, that can deliver the pending line without ending input. Windows has
-no equivalent canonical EOF operation in ConPTY: Ctrl+Z interpretation depends
-on the client application, so the library returns `ErrUnsupported` without
-sending input.
+`SendEOF` assumes the platform's usual line discipline and writes one configured
+character. If the canonical line buffer is
+nonempty, the terminal can deliver the pending line without ending input. A
+preceding literal-next character can make the terminal treat EOF as ordinary
+input. Windows has no equivalent canonical EOF operation in ConPTY. Ctrl+Z
+interpretation depends on the client application, so the library returns
+`ErrUnsupported` without sending input.
 
 ## Lifecycle
 

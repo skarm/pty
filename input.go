@@ -4,39 +4,60 @@ import (
 	"context"
 	"errors"
 	"os"
+	"runtime"
+	"sync"
 	"time"
 )
 
 // WriteContext sends input, returning the number of bytes accepted by the
 // terminal. Cancellation interrupts this operation without closing the terminal
 // or killing its process. A partial write is not rolled back and must not be
-// replayed automatically. Writes, SendEOF and Interrupt are serialized; waiting
-// for another writer also observes ctx. Output reads remain independent.
+// replayed automatically. Writes and SendEOF are serialized, along with
+// Interrupt on Windows. Waiting for another writer also observes ctx. Output
+// reads remain independent.
 // A completed write may succeed concurrently with context cancellation.
 func (t *Terminal) WriteContext(ctx context.Context, buf []byte) (int, error) {
 	return t.withWriteContext(ctx, func() (int, error) { return t.driver.Write(buf) })
 }
 
 // Interrupt requests a foreground application interrupt. Unix sends SIGINT to
-// the terminal's current foreground process group. Windows sends Ctrl+C input
-// through ConPTY; applications that disable processed input receive it as input
-// instead of a console control event. Success does not guarantee process exit.
-// Cancellation stops waiting for or writing input without closing the terminal.
+// the terminal's current foreground process group without waiting for input
+// writes. Windows queues Ctrl+C alongside writes to ConPTY. Applications with
+// processed input disabled receive Ctrl+C as input. On Windows, cancellation
+// also stops waiting for or writing input. Success does not guarantee exit.
 func (t *Terminal) Interrupt(ctx context.Context) error {
-	_, err := t.withWriteContext(ctx, func() (int, error) { return 0, t.driver.interrupt() })
-	return err
+	if runtime.GOOS == "windows" {
+		_, err := t.withWriteContext(ctx, func() (int, error) { return 0, t.driver.interrupt(ctx) })
+		return err
+	}
+
+	if t == nil || t.driver == nil || ctx == nil {
+		return os.ErrInvalid
+	}
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	return t.driver.interrupt(ctx)
 }
 
 // SendEOF writes the terminal's configured EOF character on Unix in canonical
-// mode. It returns the accepted byte count (zero or one); a nonempty line buffer
-// may be delivered without ending input. It does not close either stream.
-// Raw mode, a disabled EOF character and Windows ConPTY return ErrUnsupported
-// before writing. ConPTY has no equivalent canonical EOF operation; Ctrl+Z is
-// application-specific and is not substituted for EOF.
+// mode. The byte count reports acceptance by the terminal. A nonempty line
+// buffer may be delivered without ending input, and a pending literal-next
+// character can cause the EOF byte to be treated as data.
+// ErrUnsupported is returned before writing in noncanonical mode, on Windows
+// ConPTY, or when the settings disable, transform, or repurpose the EOF
+// character. SendEOF assumes the platform's usual line discipline. Neither
+// stream is closed.
 func (t *Terminal) SendEOF(ctx context.Context) (int, error) {
 	return t.withWriteContext(ctx, func() (int, error) {
 		value, err := t.driver.eofByte()
 		if err != nil {
+			return 0, err
+		}
+
+		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
 
@@ -77,12 +98,13 @@ func (t *Terminal) writeWithDeadline(ctx context.Context, operation func() (int,
 		return 0, err
 	}
 
-	canceled := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() {
-		// Closing a terminal may race cancellation; it already aborts the write.
-		_ = t.driver.SetWriteDeadline(time.Now())
+	var expire sync.Once
 
-		close(canceled)
+	stop := context.AfterFunc(ctx, func() {
+		expire.Do(func() {
+			// Closing the terminal also aborts the write.
+			_ = t.driver.SetWriteDeadline(time.Now())
+		})
 	})
 
 	var n int
@@ -93,7 +115,9 @@ func (t *Terminal) writeWithDeadline(ctx context.Context, operation func() (int,
 	}
 
 	if !stop() {
-		<-canceled
+		// Suppress an unstarted deadline update or wait for it to finish
+		// before clearing the deadline and admitting the next writer.
+		expire.Do(func() {})
 	}
 
 	resetErr := t.driver.SetWriteDeadline(time.Time{})

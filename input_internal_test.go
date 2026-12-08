@@ -74,6 +74,33 @@ func TestWriteContextCanceledWhileArmingDeadline(t *testing.T) {
 	}
 }
 
+type cancelOnEOFDriver struct {
+	terminalDriver
+	cancel context.CancelFunc
+	writes int
+}
+
+func (d *cancelOnEOFDriver) eofByte() (byte, error) {
+	d.cancel()
+	return 4, nil
+}
+
+func (d *cancelOnEOFDriver) SetWriteDeadline(time.Time) error { return nil }
+
+func (d *cancelOnEOFDriver) Write(buf []byte) (int, error) {
+	d.writes++
+	return len(buf), nil
+}
+
+func TestSendEOFCancellationDuringModeCheck(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	driver := &cancelOnEOFDriver{cancel: cancel}
+	term := &Terminal{driver: driver, writeGate: make(chan struct{}, 1)}
+	if n, err := term.SendEOF(ctx); n != 0 || !errors.Is(err, context.Canceled) || driver.writes != 0 {
+		t.Fatalf("SendEOF = %d, %v, write calls=%d, want 0, context.Canceled, and no writes", n, err, driver.writes)
+	}
+}
+
 func TestWriteContextCancelsBlockedIOWithoutClosingInput(t *testing.T) {
 	terminal, driver, reader := newInputPipe(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
@@ -83,8 +110,12 @@ func TestWriteContextCancelsBlockedIOWithoutClosingInput(t *testing.T) {
 	if n < 0 || n >= len(payload) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("blocked WriteContext = %d, %v", n, err)
 	}
-	drained := make(chan []byte, 1)
-	go func() { data, _ := io.ReadAll(reader); drained <- data }()
+	type result struct {
+		data []byte
+		err  error
+	}
+	drained := make(chan result, 1)
+	go func() { data, err := io.ReadAll(reader); drained <- result{data, err} }()
 	const marker = "AFTER_CANCEL"
 	if n, err := terminal.WriteContext(context.Background(), []byte(marker)); n != len(marker) || err != nil {
 		t.Fatalf("write after cancellation = %d, %v", n, err)
@@ -92,8 +123,8 @@ func TestWriteContextCancelsBlockedIOWithoutClosingInput(t *testing.T) {
 	_ = driver.input.Close()
 	select {
 	case got := <-drained:
-		if !bytes.HasSuffix(got, []byte(marker)) {
-			t.Fatalf("missing subsequent write: %d bytes", len(got))
+		if got.err != nil || !bytes.HasSuffix(got.data, []byte(marker)) {
+			t.Fatalf("drain after timeout: n=%d err=%v, want suffix %q", len(got.data), got.err, marker)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("input did not drain after cancellation")
@@ -127,5 +158,71 @@ func TestWriteContextCancelsQueuedWriter(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("active write did not cancel")
+	}
+}
+
+type delayedDeadlineDriver struct {
+	terminalDriver
+	writing, expiring, resume chan struct{}
+}
+
+func (d *delayedDeadlineDriver) Write(buf []byte) (int, error) {
+	close(d.writing)
+	<-d.expiring
+
+	return len(buf), nil
+}
+
+func (d *delayedDeadlineDriver) SetWriteDeadline(deadline time.Time) error {
+	if !deadline.IsZero() {
+		close(d.expiring)
+		<-d.resume
+	}
+
+	return nil
+}
+
+func TestWriteContextWaitsForActiveDeadlineUpdate(t *testing.T) {
+	driver := &delayedDeadlineDriver{
+		writing:  make(chan struct{}),
+		expiring: make(chan struct{}),
+		resume:   make(chan struct{}),
+	}
+	terminal := &Terminal{driver: driver, writeGate: make(chan struct{}, 1)}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	release := sync.OnceFunc(func() { close(driver.resume) })
+	defer release()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := terminal.WriteContext(ctx, []byte("x"))
+		done <- err
+	}()
+	select {
+	case <-driver.writing:
+	case <-time.After(5 * time.Second):
+		t.Fatal("write did not start")
+	}
+	cancel()
+	select {
+	case <-driver.expiring:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancellation did not update the deadline")
+	}
+
+	select {
+	case err := <-done:
+		t.Fatalf("write returned during the deadline update: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	release()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("completed write: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("write did not return after the deadline update")
 	}
 }

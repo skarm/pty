@@ -2,9 +2,42 @@
 
 package pty
 
-import "golang.org/x/sys/unix"
+import (
+	"runtime"
+	"slices"
+
+	"golang.org/x/sys/unix"
+)
 
 const inputTermiosGet = unix.TIOCGETA
 
 // POSIX terminal disabled-character value from the platform unistd.h.
 const inputEOFDisabled = 255
+
+func bsdInputInterceptsEOF(settings *unix.Termios, eof byte) bool {
+	cc := settings.Cc
+
+	// FreeBSD's current line discipline uses neither EXTPROC nor delayed suspend.
+	if runtime.GOOS != "freebsd" {
+		// The reader checks delayed suspend even with external processing.
+		if settings.Lflag&(unix.IEXTEN|unix.ISIG) == unix.IEXTEN|unix.ISIG && eof == cc[unix.VDSUSP] {
+			return true
+		}
+
+		if settings.Lflag&unix.EXTPROC != 0 {
+			return false
+		}
+	}
+
+	if settings.Lflag&unix.IEXTEN != 0 {
+		if slices.Contains([]byte{cc[unix.VREPRINT], cc[unix.VDISCARD]}, eof) {
+			return true
+		}
+
+		if eof == cc[unix.VSTATUS] && (runtime.GOOS != "freebsd" || settings.Lflag&unix.ISIG != 0) {
+			return true
+		}
+	}
+
+	return canonicalInputInterceptsEOF(settings, eof)
+}

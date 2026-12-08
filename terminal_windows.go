@@ -20,7 +20,7 @@ type windowsTerminal struct {
 	console       windows.Handle
 	input, output *os.File
 	size          Winsize
-	started       bool
+	started       atomic.Bool
 	closed        atomic.Bool
 	finishOnce    sync.Once
 	closeOnce     sync.Once
@@ -72,7 +72,7 @@ func (t *windowsTerminal) Start(ctx context.Context, command Command) (*Process,
 		return nil, os.ErrClosed
 	}
 
-	if t.started {
+	if t.started.Load() {
 		return nil, errors.New("pty: terminal already started")
 	}
 
@@ -81,7 +81,7 @@ func (t *windowsTerminal) Start(ctx context.Context, command Command) (*Process,
 		return nil, err
 	}
 
-	t.started = true
+	t.started.Store(true)
 
 	// Teardown runs off the reader's thread so it can drain ConPTY's final frame.
 	return manageProcess(ctx, process, process.Wait, t.Close, t.finish), nil
@@ -101,17 +101,17 @@ func (t *windowsTerminal) SetWriteDeadline(deadline time.Time) error {
 	return t.input.SetWriteDeadline(deadline)
 }
 
-func (t *windowsTerminal) interrupt() error {
-	t.mu.Lock()
-	closed, started := t.closed.Load(), t.started
-	t.mu.Unlock()
-
-	if closed {
+func (t *windowsTerminal) interrupt(ctx context.Context) error {
+	if t.closed.Load() {
 		return os.ErrClosed
 	}
 
-	if !started {
+	if !t.started.Load() {
 		return os.ErrInvalid
+	}
+
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	_, err := t.input.Write([]byte{3})

@@ -2,5 +2,7 @@
 
 package pty
 
-func (t *unixTerminal) interrupt() error       { return ErrUnsupported }
-func (t *unixTerminal) eofByte() (byte, error) { return 0, ErrUnsupported }
+import "context"
+
+func (t *unixTerminal) interrupt(context.Context) error { return ErrUnsupported }
+func (t *unixTerminal) eofByte() (byte, error)          { return 0, ErrUnsupported }
