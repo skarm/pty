@@ -7,6 +7,7 @@ package pty_test
 // 2a5bd5891816b21e813e728bd00d12f84afbd70f, under the repository MIT license.
 
 import (
+	"fmt"
 	"os"
 	"runtime"
 	"strconv"
@@ -33,7 +34,7 @@ func TestOpenUnderGCStackShrink(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping GC stress in short mode.")
 	}
-	holdIndexZero(t)
+	reservePTYBeforeStress(t)
 
 	var stop atomic.Bool
 	var gcs sync.WaitGroup
@@ -45,27 +46,27 @@ func TestOpenUnderGCStackShrink(t *testing.T) {
 		}
 	}()
 
-	var (
-		mu         sync.Mutex
-		failures   []string
-		iterations atomic.Int64
-	)
+	const workerCount = 8
+	failures := make(chan error, workerCount)
+	var iterations atomic.Int64
 	deadline := time.Now().Add(3 * time.Second)
 	var workers sync.WaitGroup
-	for w := 0; w < 8; w++ {
+	for range workerCount {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			for time.Now().Before(deadline) && !stop.Load() {
+			for !stop.Load() {
 				// Grow the stack well past what Open() needs and return, so the
 				// goroutine is a shrink candidate while Open() runs.
 				atDepth(2000, func() {})
 				iterations.Add(1)
-				if msg := checkOpen(t); msg != "" {
-					mu.Lock()
-					failures = append(failures, msg)
-					mu.Unlock()
+				if err := checkOpen(); err != nil {
+					failures <- err
 					stop.Store(true)
+					return
+				}
+				if !time.Now().Before(deadline) {
+					return
 				}
 			}
 		}()
@@ -73,57 +74,54 @@ func TestOpenUnderGCStackShrink(t *testing.T) {
 	workers.Wait()
 	stop.Store(true)
 	gcs.Wait()
+	close(failures)
 
-	for _, msg := range failures {
-		t.Errorf("%s.", msg)
+	for err := range failures {
+		t.Error(err)
 	}
-	t.Logf("%d Open() calls under GC pressure, %d wrong.", iterations.Load(), len(failures))
+	t.Logf("%d Open calls under GC pressure", iterations.Load())
 }
 
-// holdIndexZero keeps one pty open for the test so later ones get a non-zero
-// index; a lost TIOCGPTN write then shows up as /dev/pts/0 instead of passing
-// by coincidence.
-func holdIndexZero(t *testing.T) {
+// reservePTYBeforeStress keeps the first PTY open. In a fresh devpts mount
+// this occupies index zero, so a dropped TIOCGPTN result cannot match by chance.
+func reservePTYBeforeStress(t *testing.T) {
 	t.Helper()
-	terminal, err := pty.Open()
-	if err != nil {
-		t.Fatalf("Open: %s.", err)
-	}
-	t.Cleanup(func() { _ = terminal.Close() })
+	newTerminal(t)
 }
 
-// checkOpen runs Open() and returns a description of what went wrong, or "".
-func checkOpen(t *testing.T) string {
-	t.Helper()
+// checkOpen compares Open's slave with an independent kernel query.
+func checkOpen() error {
 	terminal, err := pty.Open()
 	if err != nil {
-		return "Open: " + err.Error()
+		return fmt.Errorf("Open: %w", err)
 	}
 	defer func() { _ = terminal.Close() }()
 	p, tty := pty.NativeFiles(terminal)
 
-	ref := refPtsIndex(t, p)
+	ref, err := refPtsIndex(p)
+	if err != nil {
+		return fmt.Errorf("read reference TIOCGPTN: %w", err)
+	}
 	var st syscall.Stat_t
 	if err := syscall.Fstat(int(tty.Fd()), &st); err != nil {
-		return "fstat tty: " + err.Error()
+		return fmt.Errorf("fstat slave: %w", err)
 	}
 	slave := int(uint32(st.Rdev&0xff) | uint32((uint64(st.Rdev)&0x00000ffffff00000)>>12)) //nolint:unconvert // Rdev width varies by arch.
 	want := "/dev/pts/" + strconv.Itoa(ref)
 	if tty.Name() != want || slave != ref {
-		return "master index " + strconv.Itoa(ref) + ", tty named " + tty.Name() + ", slave is /dev/pts/" + strconv.Itoa(slave)
+		return fmt.Errorf("master index %d, tty named %s, slave is /dev/pts/%d", ref, tty.Name(), slave)
 	}
-	return ""
+	return nil
 }
 
 // refPtsIndex reads TIOCGPTN with the conversion in the Syscall argument list.
-func refPtsIndex(t *testing.T, master *os.File) int {
-	t.Helper()
+func refPtsIndex(master *os.File) (int, error) {
 	var n uint32
 	_, _, e := syscall.Syscall(syscall.SYS_IOCTL, master.Fd(), syscall.TIOCGPTN, uintptr(unsafe.Pointer(&n)))
 	if e != 0 {
-		t.Fatalf("TIOCGPTN: %s.", e)
+		return 0, e
 	}
-	return int(n)
+	return int(n), nil
 }
 
 // atDepth calls fn with about depth extra frames on the stack.

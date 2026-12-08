@@ -25,7 +25,7 @@ func TestConPTYSendEOFUnsupported(t *testing.T) {
 }
 
 func TestConPTYRawInterruptChild(t *testing.T) {
-	if os.Getenv("PTY_RAW_INTERRUPT_CHILD") != "1" {
+	if fixtureMode("PTY_RAW_INTERRUPT_CHILD") != "1" {
 		return
 	}
 	handle := windows.Handle(os.Stdin.Fd())
@@ -55,12 +55,12 @@ func TestConPTYInterruptInRawMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	process, err := terminal.Start(ctx, pty.Command{Path: path, Args: []string{"-test.run=^TestConPTYRawInterruptChild$"}, Env: append(os.Environ(), "PTY_RAW_INTERRUPT_CHILD=1")})
+	process, err := terminal.Start(ctx, pty.Command{Path: path, Args: fixtureArgs("TestConPTYRawInterruptChild"), Env: append(os.Environ(), "PTY_RAW_INTERRUPT_CHILD=1")})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = process.Kill(); _, _ = process.Wait() })
-	probe := newTerminalProbe(terminal)
+	probe := newTerminalProbe(t, terminal)
 	if err := probe.expect(ctx, 0, []byte("RAW_INTERRUPT_READY")); err != nil {
 		t.Fatal(err)
 	}

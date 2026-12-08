@@ -159,7 +159,7 @@ func TestTerminalSendEOFDeliversPendingLine(t *testing.T) {
 }
 
 func TestForegroundInterruptChild(t *testing.T) {
-	mode := os.Getenv("PTY_FOREGROUND_INTERRUPT_CHILD")
+	mode := fixtureMode("PTY_FOREGROUND_INTERRUPT_CHILD")
 	if mode == "" {
 		return
 	}
@@ -173,7 +173,7 @@ func TestForegroundInterruptChild(t *testing.T) {
 	}
 	signal.Ignore(syscall.SIGTTOU)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestForegroundInterruptChild$")
+	child := exec.CommandContext(ctx, os.Args[0], fixtureArgs("TestForegroundInterruptChild")...)
 	child.Env = append(os.Environ(), "PTY_FOREGROUND_INTERRUPT_CHILD=leaf")
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
 	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -204,12 +204,12 @@ func TestTerminalInterruptUsesForegroundGroup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	process, err := terminal.Start(ctx, pty.Command{Path: path, Args: []string{"-test.run=^TestForegroundInterruptChild$"}, Env: append(os.Environ(), "PTY_FOREGROUND_INTERRUPT_CHILD=root")})
+	process, err := terminal.Start(ctx, pty.Command{Path: path, Args: fixtureArgs("TestForegroundInterruptChild"), Env: append(os.Environ(), "PTY_FOREGROUND_INTERRUPT_CHILD=root")})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = process.Kill(); _, _ = process.Wait() })
-	probe := newTerminalProbe(terminal)
+	probe := newTerminalProbe(t, terminal)
 	for _, marker := range []string{"FOREGROUND_GROUP_SET", "FOREGROUND_CHILD_READY"} {
 		if err := probe.expect(ctx, 0, []byte(marker)); err != nil {
 			t.Fatal(err)

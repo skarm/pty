@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/skarm/pty"
 )
 
@@ -26,7 +28,7 @@ func TestTerminalMode(t *testing.T) {
 	if err := term.SetMode(pty.Mode{Echo: true, Canonical: true}); err == nil {
 		t.Fatal("mode changed after start")
 	}
-	probe := newTerminalProbe(term)
+	probe := newTerminalProbe(t, term)
 	if _, err := term.Write([]byte("Q")); err != nil {
 		t.Fatal(err)
 	}
@@ -50,5 +52,42 @@ func TestTerminalMode(t *testing.T) {
 	}
 	if err := term.SetMode(pty.Mode{}); !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("closed SetMode: %v", err)
+	}
+}
+
+func TestTerminalSetModePreservesOtherSettings(t *testing.T) {
+	term := newTerminal(t)
+	_, slave := pty.NativeFiles(term)
+	var want unix.Termios
+	configureInput(t, slave, func(settings *unix.Termios) {
+		settings.Iflag |= unix.ICRNL
+		settings.Oflag |= unix.OPOST
+		settings.Lflag |= unix.ISIG | unix.ICANON | unix.ECHO
+		settings.Cc[unix.VMIN] = 3
+		settings.Cc[unix.VTIME] = 7
+		want = *settings
+	})
+	want.Lflag &^= unix.ICANON | unix.ECHO
+	want.Cc[unix.VMIN] = 1
+	want.Cc[unix.VTIME] = 0
+	if err := term.SetMode(pty.Mode{}); err != nil {
+		t.Fatalf("SetMode: %v", err)
+	}
+	raw, err := slave.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got *unix.Termios
+	var readErr error
+	if err := raw.Control(func(fd uintptr) {
+		got, readErr = unix.IoctlGetTermios(int(fd), testTermiosGet)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if readErr != nil {
+		t.Fatalf("read slave settings: %v", readErr)
+	}
+	if *got != want {
+		t.Fatalf("slave settings after SetMode = %+v, want %+v", *got, want)
 	}
 }

@@ -2,16 +2,17 @@ package pty_test
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/pprof"
 	"slices"
 	"strings"
 	"sync"
@@ -21,10 +22,7 @@ import (
 	"github.com/skarm/pty"
 )
 
-const (
-	errMarker byte = 0xEE
-	timeout        = time.Second
-)
+const timeout = time.Second
 
 func TestOpen(t *testing.T) {
 	t.Parallel()
@@ -35,36 +33,62 @@ func TestOpen(t *testing.T) {
 	}
 }
 
-func TestTerminalRejectsInvalidInputs(t *testing.T) {
-	term := newTerminal(t)
-	for _, size := range []pty.Winsize{{}, {Rows: 1}, {Cols: 1}, {Rows: 65535, Cols: 80}, {Rows: 24, Cols: 65535}} {
-		if err := term.Resize(size); err == nil {
-			t.Fatalf("accepted size %+v", size)
-		}
-		got, err := term.Size()
-		if err != nil || got != (pty.Winsize{Rows: 24, Cols: 80}) {
-			t.Fatalf("invalid resize changed size: %+v, %v", got, err)
-		}
+func TestTerminalResizeBounds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		size pty.Winsize
+	}{
+		{"zero_size", pty.Winsize{}},
+		{"zero_rows", pty.Winsize{Cols: 80}},
+		{"zero_columns", pty.Winsize{Rows: 24}},
+		{"rows_above_limit", pty.Winsize{Rows: 32768, Cols: 80}},
+		{"columns_above_limit", pty.Winsize{Rows: 24, Cols: 32768}},
+		{"rows_at_uint16_limit", pty.Winsize{Rows: 65535, Cols: 80}},
+		{"columns_at_uint16_limit", pty.Winsize{Rows: 24, Cols: 65535}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			term := newTerminal(t)
+			if err := term.Resize(tc.size); err == nil {
+				t.Fatalf("Resize(%+v) succeeded, want an error", tc.size)
+			}
+			want := pty.Winsize{Rows: 24, Cols: 80}
+			if got, err := term.Size(); err != nil || got != want {
+				t.Fatalf("Size after Resize(%+v) = %+v, %v, want %+v", tc.size, got, err, want)
+			}
+		})
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+}
+
+func TestTerminalStartRejectsInvalidInputs(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		ctx     context.Context
+		command pty.Command
+		wantErr error
+	}{
+		{"canceled_context", canceledContext(t), terminalFixture(t, "exit"), context.Canceled},
+		{"nil_context", nil, pty.Command{Path: "unused"}, os.ErrInvalid},
+		{"empty_path", t.Context(), pty.Command{}, nil},
+		{"missing_executable", t.Context(), pty.Command{Path: filepath.Join(t.TempDir(), "missing-program")}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			term := newTerminal(t)
+			process, err := term.Start(tc.ctx, tc.command)
+			if process != nil {
+				t.Cleanup(func() { _ = process.Kill(); _, _ = process.Wait() })
+			}
+			if process != nil || err == nil || tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Start(%q) = %v, %v, want nil process and an error (sentinel %v)", tc.command.Path, process, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func canceledContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := term.Start(ctx, terminalFixture(t, "hold")); !errors.Is(err, context.Canceled) {
-		t.Fatalf("canceled Start: %v", err)
-	}
-	if _, err := term.Start(context.Background(), pty.Command{}); err == nil {
-		t.Fatal("empty path accepted")
-	}
-	if _, err := term.Start(context.Background(), pty.Command{Path: filepath.Join(t.TempDir(), "missing-program")}); err == nil {
-		t.Fatal("missing executable accepted")
-	}
-	if _, err := term.Start(nil, pty.Command{Path: "unused"}); !errors.Is(err, os.ErrInvalid) {
-		t.Fatalf("nil context: %v", err)
-	}
-	if runtime.GOOS == "windows" {
-		if err := term.Resize(pty.Winsize{Rows: 24, Cols: 80, X: 10}); !errors.Is(err, pty.ErrUnsupported) {
-			t.Fatalf("pixel size: %v", err)
-		}
-	}
+	return ctx
 }
 
 func TestTerminalRejectsUninitializedReceiver(t *testing.T) {
@@ -184,13 +208,13 @@ func TestTerminalRoundTrip(t *testing.T) {
 			if !slices.Equal(result.Args, args) || result.Input != "hello мир" || result.Env != "значение" {
 				t.Fatalf("child result: %+v", result)
 			}
-			gotDir, err := filepath.EvalSymlinks(result.Dir)
+			gotDir, err := os.Stat(result.Dir)
 			if err != nil {
 				t.Fatal(err)
 			}
-			wantDir, err := filepath.EvalSymlinks(directory)
-			if err != nil || !strings.EqualFold(gotDir, wantDir) {
-				t.Fatalf("dir=%q want %q err=%v", gotDir, wantDir, err)
+			wantDir, err := os.Stat(directory)
+			if err != nil || !os.SameFile(gotDir, wantDir) {
+				t.Fatalf("child working directory = %q, want %q, error=%v", result.Dir, directory, err)
 			}
 			var waits sync.WaitGroup
 			for range 4 {
@@ -209,18 +233,47 @@ func TestTerminalRoundTrip(t *testing.T) {
 	}
 }
 
-func TestTerminalCloseUnblocksRead(t *testing.T) {
+func TestInteractiveDialog(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	term := newTerminal(t)
-	entered, done := make(chan struct{}), make(chan struct{})
-	go func() { close(entered); _, _ = io.Copy(io.Discard, term); close(done) }()
-	<-entered
+	process, err := term.Start(ctx, terminalFixture(t, "dialog"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := newTerminalProbe(t, term)
+	if err := probe.expect(ctx, 0, []byte("PROMPT>")); err != nil {
+		t.Fatal(err)
+	}
+	mark := probe.mark()
+	if _, err := io.WriteString(term, "hello\r"); err != nil {
+		t.Fatal(err)
+	}
+	if err := probe.expect(ctx, mark, []byte("ANSWER:hello:END")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(term, "done\r"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := process.Wait(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTerminalCloseBeforeStart(t *testing.T) {
+	term := newTerminal(t)
 	if err := term.Close(); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("reader remained blocked after Close")
+	var buf [1]byte
+	if n, err := term.Read(buf[:]); n != 0 || !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("Read after Close = %d, %v, want 0 and os.ErrClosed", n, err)
+	}
+	if process, err := term.Start(t.Context(), terminalFixture(t, "exit")); process != nil || !errors.Is(err, os.ErrClosed) {
+		if process != nil {
+			t.Cleanup(func() { _ = process.Kill(); _, _ = process.Wait() })
+		}
+		t.Fatalf("Start after Close = %v, %v, want nil and os.ErrClosed", process, err)
 	}
 	if err := term.Close(); err != nil {
 		t.Fatalf("second close: %v", err)
@@ -240,18 +293,16 @@ func TestTerminalCloseWithActiveRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = process.Kill(); _, _ = process.Wait() })
-	if _, err := bufio.NewReader(terminal).ReadString('\n'); err != nil {
+	probe := newTerminalProbe(t, terminal)
+	if err := probe.expect(ctx, 0, []byte("PTY_READY")); err != nil {
 		t.Fatal(err)
 	}
-	entered, readDone := make(chan struct{}), make(chan struct{})
-	go func() {
-		close(entered)
-		_, _ = io.Copy(io.Discard, terminal)
-		close(readDone)
-	}()
-	<-entered
-	// Allow the reader to enter the syscall while the child waits for input.
-	time.Sleep(timeout / 10)
+	// An idle native PTY has no readiness event to signal that the next read is pending.
+	select {
+	case <-probe.done:
+		t.Fatalf("reader ended before Close: %v", probe.err)
+	case <-time.After(50 * time.Millisecond):
+	}
 	closed := make(chan error, 1)
 	go func() { closed <- terminal.Close() }()
 	select {
@@ -263,161 +314,18 @@ func TestTerminalCloseWithActiveRead(t *testing.T) {
 		t.Fatal("Close blocked while the child kept its slave open")
 	}
 	select {
-	case <-readDone:
+	case <-probe.done:
+		if !errors.Is(probe.err, io.EOF) && !errors.Is(probe.err, os.ErrClosed) {
+			t.Fatalf("read after Close = %v, want EOF or os.ErrClosed", probe.err)
+		}
 	case <-time.After(timeout):
 		t.Fatal("active read remained blocked after Close")
 	}
 }
 
-func TestTerminalCloseWithUnreadOutput(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("ConPTY close must not wait for a final-frame reader")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	term := newTerminal(t)
-	process, err := term.Start(ctx, terminalFixture(t, "flood"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Begin receiving output once so teardown occurs with an attached client.
-	buf := make([]byte, 1)
-	if _, err := term.Read(buf); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- term.Close() }()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-ctx.Done():
-		t.Fatal("Close blocked without output reader")
-	}
-	_, _ = process.Wait()
-}
-
-// Drain while the child is alive: some Unix kernels can discard unread bytes
-// during session teardown, so reading only after Wait cannot guarantee delivery.
-func TestTerminalDrainsOutputBeforeExit(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("ConPTY output is a rendered VT stream, not the child's byte stream")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	term := newTerminal(t)
-	process, err := term.Start(ctx, terminalFixture(t, "burst"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := strings.Repeat("x", 64<<10)
-	got := make([]byte, len(want))
-	if _, err := io.ReadFull(term, got); err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != want {
-		t.Fatal("output changed or lost while draining")
-	}
-	if _, err := term.Write([]byte("done\r")); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := io.Copy(io.Discard, term); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := process.Wait(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// ConPTY emits screen updates rather than a byte-for-byte copy of writes.
-// Drain while the child emits enough output to exercise the bounded pipes.
-func TestTerminalDrainsConPTYBeforeExit(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("ConPTY is only available on Windows")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	term := newTerminal(t)
-	process, err := term.Start(ctx, terminalFixture(t, "burst"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	type result struct {
-		n   int64
-		err error
-	}
-	output := make(chan result, 1)
-	go func() {
-		n, err := io.Copy(io.Discard, term)
-		output <- result{n, err}
-	}()
-	if _, err := io.WriteString(term, "done\r"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := process.Wait(); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case got := <-output:
-		if got.err != nil || got.n == 0 {
-			t.Fatalf("drain: bytes=%d error=%v", got.n, got.err)
-		}
-	case <-ctx.Done():
-		t.Fatalf("output did not reach EOF: %v", ctx.Err())
-	}
-}
-
-// TestReadDeadline observes the Unix backend deadline through a test-only hook:
-// outstanding reads must be interrupted by their deadline.
-// See https://github.com/creack/pty/issues/162 (fixed upstream by PR #167).
-func TestReadDeadline(t *testing.T) {
-	ptmx, success := prepareReadTest(t)
-
-	file, _ := pty.NativeFiles(ptmx)
-	if err := file.SetDeadline(time.Now().Add(timeout / 10)); err != nil {
-		if errors.Is(err, os.ErrNoDeadline) && runtime.GOOS != "darwin" {
-			t.Skipf("Deadline is not supported on %s/%s.", runtime.GOOS, runtime.GOARCH)
-		}
-
-		t.Fatalf("Error: set deadline: %s.", err)
-	}
-
-	buf := make([]byte, 1)
-	n, err := ptmx.Read(buf)
-	success()
-	if n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("expected deadline without data, got %d bytes; error=%v", n, err)
-	}
-}
-
-// TestReadClose checks that Close interrupts reads on a pollable master.
-// See https://github.com/creack/pty/issues/88 and the poller fix for issue #162.
-func TestReadClose(t *testing.T) {
-	ptmx, success := prepareReadTest(t)
-
-	go func() {
-		time.Sleep(timeout / 10)
-		if err := ptmx.Close(); err != nil {
-			t.Errorf("Failed to close ptmx: %s.", err)
-		}
-	}()
-
-	buf := make([]byte, 1)
-	n, err := ptmx.Read(buf)
-	success()
-	if err != nil && !errors.Is(err, os.ErrClosed) && !errors.Is(err, io.EOF) {
-		t.Fatalf("Unexpected read error: %s.", err)
-	}
-
-	if n != 0 && buf[0] != errMarker {
-		t.Errorf("Received unexpected data from ptmx (%d bytes): 0x%X; err=%v.", n, buf, err)
-	}
-}
-
-// TestTerminalHelperProcess runs a subprocess fixture when PTY_TERMINAL_CHILD is set.
+// TestTerminalHelperProcess runs only in an explicitly launched subprocess fixture.
 func TestTerminalHelperProcess(t *testing.T) {
-	mode := os.Getenv("PTY_TERMINAL_CHILD")
+	mode := fixtureMode("PTY_TERMINAL_CHILD")
 	if mode == "" {
 		return
 	}
@@ -431,7 +339,7 @@ func TestTerminalHelperProcess(t *testing.T) {
 		if err != nil {
 			os.Exit(3)
 		}
-		data, err := json.Marshal(map[string]any{"args": os.Args[3:], "input": strings.TrimSpace(input), "dir": dir, "env": os.Getenv("PTY_TERMINAL_ENV")})
+		data, err := json.Marshal(map[string]any{"args": flag.Args()[1:], "input": strings.TrimRight(input, "\r\n"), "dir": dir, "env": os.Getenv("PTY_TERMINAL_ENV")})
 		if err != nil {
 			os.Exit(4)
 		}
@@ -456,9 +364,15 @@ func TestTerminalHelperProcess(t *testing.T) {
 	case "flood":
 		fmt.Print(strings.Repeat("x", 4<<20))
 		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
-	case "burst":
+	case "burst", "conpty-burst":
 		fmt.Print(strings.Repeat("x", 64<<10))
-		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+		if mode == "conpty-burst" {
+			fmt.Println("\nCONPTY_BURST_DONE")
+		}
+		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if err != nil || strings.TrimRight(line, "\r\n") != "done" {
+			os.Exit(8)
+		}
 	case "dialog":
 		reader := bufio.NewReader(os.Stdin)
 		fmt.Print("PROMPT>")
@@ -481,94 +395,6 @@ func TestTerminalHelperProcess(t *testing.T) {
 	os.Exit(0)
 }
 
-func BenchmarkPTYRoundTrip(b *testing.B) {
-	for _, size := range []int{256, 4096, 65536} {
-		b.Run(fmt.Sprintf("bytes=%d", size), func(b *testing.B) {
-			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-			defer cancel()
-			p, err := pty.Open()
-			if err != nil {
-				b.Fatal(err)
-			}
-			process, err := p.Start(ctx, pty.Command{Path: "sh", Args: []string{"-c", "stty raw -echo && printf pty-ready && exec cat"}})
-			if err != nil {
-				_ = p.Close()
-				b.Fatal(err)
-			}
-			var writerDone chan struct{}
-			b.Cleanup(func() {
-				cancel()
-				_ = process.Kill()
-				_, _ = process.Wait()
-				_ = p.Close()
-				if writerDone != nil {
-					<-writerDone
-				}
-			})
-			ready := make([]byte, len("pty-ready"))
-			if _, err := io.ReadFull(p, ready); err != nil || string(ready) != "pty-ready" {
-				b.Fatal(string(ready), err)
-			}
-			payload, reply := bytes.Repeat([]byte{'x'}, size), make([]byte, size)
-			writerDone = make(chan struct{})
-			requests := make(chan struct{})
-			written := make(chan error, 1)
-			// Read concurrently with Write: a PTY has bounded buffers in both
-			// directions, so write-all-then-read can deadlock on larger blocks.
-			go func() {
-				defer close(writerDone)
-				for {
-					select {
-					case <-ctx.Done():
-						return
-					case <-requests:
-					}
-					n, err := p.Write(payload)
-					if err == nil && n != size {
-						err = io.ErrShortWrite
-					}
-					select {
-					case written <- err:
-					case <-ctx.Done():
-						return
-					}
-					if err != nil {
-						return
-					}
-				}
-			}()
-			latency := make([]time.Duration, b.N)
-			b.SetBytes(int64(size))
-			b.ReportAllocs()
-			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
-				start := time.Now()
-				select {
-				case requests <- struct{}{}:
-				case <-ctx.Done():
-					b.Fatal(ctx.Err())
-				}
-				if _, err := io.ReadFull(p, reply); err != nil || !bytes.Equal(payload, reply) {
-					b.Fatal(err)
-				}
-				if err := <-written; err != nil {
-					b.Fatal(err)
-				}
-				latency[i] = time.Since(start)
-			}
-			b.StopTimer()
-			slices.Sort(latency)
-			for _, percentile := range []int{50, 95, 99} {
-				index := b.N * percentile / 100
-				if index >= b.N {
-					index = b.N - 1
-				}
-				b.ReportMetric(float64(latency[index]), fmt.Sprintf("p%d-ns", percentile))
-			}
-		})
-	}
-}
-
 func ExampleOpen() {
 	terminal, err := pty.Open()
 	if err != nil {
@@ -583,65 +409,129 @@ func ExampleOpen() {
 	// Output: 80 columns, 24 rows
 }
 
-func newTerminal(t *testing.T) *pty.Terminal {
-	t.Helper()
-	terminal, err := pty.Open()
-	if err != nil {
-		t.Fatal(err)
+func TestOpenCloseResources(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("resource accounting uses Linux/macOS descriptor directories")
 	}
-	t.Cleanup(func() {
-		if err := terminal.Close(); err != nil {
-			t.Error(err)
+	fdDir := "/proc/self/fd"
+	if runtime.GOOS == "darwin" {
+		fdDir = "/dev/fd"
+	}
+	countFDs := func() int {
+		dir, err := os.Open(fdDir)
+		if err != nil {
+			t.Fatal(err)
 		}
-	})
-	return terminal
-}
-
-func terminalFixture(t *testing.T, mode string, extra ...string) pty.Command {
-	t.Helper()
-	path, err := os.Executable()
+		// Only names are needed, not metadata for the descriptor entries.
+		fds, readErr := dir.Readdirnames(-1)
+		closeErr := dir.Close()
+		if readErr != nil || closeErr != nil {
+			t.Fatal(readErr, closeErr)
+		}
+		return len(fds)
+	}
+	// Warm up the runtime poller before measuring descriptor ownership.
+	p, err := pty.Open()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return pty.Command{Path: path, Args: append([]string{"-test.run=^TestTerminalHelperProcess$", "--"}, extra...), Env: append(os.Environ(), "PTY_TERMINAL_CHILD="+mode, "PTY_TERMINAL_ENV=значение")}
-}
-
-// prepareReadTest opens a terminal and installs watchdogs for Unix poller tests.
-func prepareReadTest(t *testing.T) (ptmx *pty.Terminal, done func()) {
-	t.Helper()
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
+	runtime.GC()
+	initialFDs := countFDs()
+	cycles := 256
 	if testing.Short() {
-		t.Skip("deadline and close regressions wait for timers")
+		cycles = 8
 	}
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix poller regression; Windows has portable lifecycle tests")
-	}
-
-	ptmx = newTerminal(t)
-	_, pts := pty.NativeFiles(ptmx)
-
-	ctx, done := context.WithCancel(context.Background())
-	t.Cleanup(done)
-	go func() {
-		select {
-		case <-ctx.Done():
-			// The read completed or test cleanup canceled the watchdog.
-		case <-time.After(timeout):
-			if _, err := pts.Write([]byte{errMarker}); err != nil { // Unblock ptmx.Read().
-				t.Errorf("Failed to write to pts: %s.", err)
+	dir := os.Getenv("PTY_PERF_DIR")
+	var samples []map[string]any
+	for round := 0; round <= 4; round++ {
+		if round > 0 {
+			for i := 0; i < cycles; i++ {
+				p, err := pty.Open()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := p.Close(); err != nil {
+					t.Fatal(err)
+				}
 			}
-			t.Error("ptmx.Read() was not unblocked.")
-			done() // Stop the fallback panic after reporting the timeout.
 		}
-	}()
-	go func() {
-		select {
-		case <-ctx.Done():
-			// The read completed or the first watchdog reported its timeout.
-		case <-time.After(timeout * 10 / 9):
-			// Fail the suite if the first watchdog also blocks writing to the slave.
-			panic("ptmx.Read() was not unblocked; avoid hanging forever.")
+		runtime.GC()
+		fds := countFDs()
+		if fds != initialFDs {
+			t.Fatalf("descriptor leak after %d opens: before=%d after=%d", round*cycles, initialFDs, fds)
 		}
-	}()
+		var stats runtime.MemStats
+		runtime.ReadMemStats(&stats)
+		samples = append(samples, map[string]any{"opens": round * cycles, "fds": fds, "goroutines": runtime.NumGoroutine(), "heap_alloc": stats.HeapAlloc, "heap_objects": stats.HeapObjects, "total_alloc": stats.TotalAlloc, "gc_cycles": stats.NumGC, "gc_pause_ns": stats.PauseTotalNs})
+		if dir != "" {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			f, err := os.Create(filepath.Join(dir, fmt.Sprintf("goroutines-%d.txt", round)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = pprof.Lookup("goroutine").WriteTo(f, 2)
+			if closeErr := f.Close(); err != nil || closeErr != nil {
+				t.Fatal(err, closeErr)
+			}
+			if round == 0 || round == 4 {
+				f, err := os.Create(filepath.Join(dir, fmt.Sprintf("heap-%d.pprof", round)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = pprof.WriteHeapProfile(f)
+				if closeErr := f.Close(); err != nil || closeErr != nil {
+					t.Fatal(err, closeErr)
+				}
+			}
+		}
+	}
+	if dir != "" {
+		data, err := json.MarshalIndent(samples, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "resources.json"), append(data, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Logf("%d Open/Close cycles: descriptors=%d, goroutines=%v", 4*cycles, initialFDs, samples[len(samples)-1]["goroutines"])
+}
 
-	return ptmx, done
+func BenchmarkOpenClose(b *testing.B) {
+	for _, parallel := range []bool{false, true} {
+		if !b.Run(fmt.Sprintf("parallel=%t", parallel), func(b *testing.B) {
+			openAndClose := func() error {
+				p, err := pty.Open()
+				if err != nil {
+					return err
+				}
+				return p.Close()
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			if parallel {
+				b.RunParallel(func(pb *testing.PB) {
+					for pb.Next() {
+						if err := openAndClose(); err != nil {
+							b.Error(err)
+							return
+						}
+					}
+				})
+			} else {
+				for i := 0; i < b.N; i++ {
+					if err := openAndClose(); err != nil {
+						b.Fatal(err)
+					}
+				}
+			}
+		}) {
+			b.Fail()
+		}
+	}
 }

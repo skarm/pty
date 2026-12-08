@@ -69,7 +69,7 @@ func TestTerminalInterrupt(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = process.Kill(); _, _ = process.Wait() })
-	probe := newTerminalProbe(terminal)
+	probe := newTerminalProbe(t, terminal)
 	if err := probe.expect(ctx, 0, []byte("INTERRUPT_READY")); err != nil {
 		t.Fatal(err)
 	}

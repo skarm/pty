@@ -16,7 +16,7 @@ import (
 )
 
 func TestChildStdioHelper(t *testing.T) {
-	if os.Getenv("PTY_STDIO_HELPER") == "" {
+	if fixtureMode("PTY_STDIO_HELPER") == "" {
 		return
 	}
 	for fd := 0; fd < 3; fd++ {
@@ -35,11 +35,11 @@ func TestChildStdioIsBlocking(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	term := newTerminal(t)
-	process, err := term.Start(ctx, pty.Command{Path: os.Args[0], Args: []string{"-test.run=^TestChildStdioHelper$"}, Env: append(os.Environ(), "PTY_STDIO_HELPER=1")})
+	process, err := term.Start(ctx, pty.Command{Path: os.Args[0], Args: fixtureArgs("TestChildStdioHelper"), Env: append(os.Environ(), "PTY_STDIO_HELPER=1")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	probe := newTerminalProbe(term)
+	probe := newTerminalProbe(t, term)
 	if err := probe.expect(ctx, 0, []byte("STDIO_BLOCKING")); err != nil {
 		t.Fatal(err)
 	}
