@@ -43,7 +43,8 @@ func Open() (pty, tty *os.File, err error) {
 
 	p := os.NewFile(uintptr(ptmxfd), "/dev/ptmx")
 	if p == nil {
-		return nil, nil, err
+		_ = syscall.Close(ptmxfd)
+		return nil, nil, os.ErrInvalid
 	}
 
 	defer func() {
@@ -77,8 +78,9 @@ func Open() (pty, tty *os.File, err error) {
 	}
 
 	t := os.NewFile(uintptr(ptsfd), sname)
-	if err != nil {
-		return nil, nil, err
+	if t == nil {
+		_ = syscall.Close(ptsfd)
+		return nil, nil, os.ErrInvalid
 	}
 
 	return p, t, nil
