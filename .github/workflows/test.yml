@@ -92,7 +92,7 @@ jobs:
         run: go test -race -count=1 -timeout=60s ./...
       - name: Repeat GC stack-shrink regression
         if: runner.os == 'Linux'
-        run: go test -run '^TestOpenUnderGCStackShrink$' -count=5 -v -timeout=45s .
+        run: go test -run '^TestOpenUnderGCStackShrink$' -count=5 -v -timeout=45s ./internal/unixpty
 
   windows:
     name: "Go ${{ matrix.go_version }} on ${{ matrix.platform }}"

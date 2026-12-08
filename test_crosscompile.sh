@@ -24,7 +24,7 @@ cross() {
   echo2 "Build for $os."
   for arch in "$@"; do
     echo2 "  - $os/$arch"
-    GOOS=$os GOARCH=$arch go build
+    GOOS=$os GOARCH=$arch go build ./...
   done
   echo2
 }

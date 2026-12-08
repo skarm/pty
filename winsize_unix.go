@@ -4,14 +4,14 @@ package pty
 
 import (
 	"os"
-	"syscall"
-	"unsafe"
+
+	"github.com/skarm/pty/internal/unixpty"
 )
 
 func setsize(file *os.File, size *Winsize) error {
-	return ioctl(file, syscall.TIOCSWINSZ, unsafe.Pointer(size)) // #nosec G103 -- Live typed winsize passed synchronously to ioctl.
+	return unixpty.SetSize(file, (*unixpty.Winsize)(size))
 }
 
 func getsize(file *os.File, size *Winsize) error {
-	return ioctl(file, syscall.TIOCGWINSZ, unsafe.Pointer(size)) // #nosec G103 -- Live typed winsize passed synchronously to ioctl.
+	return unixpty.ReadSize(file, (*unixpty.Winsize)(size))
 }

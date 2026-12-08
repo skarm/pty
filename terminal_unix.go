@@ -11,6 +11,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/skarm/pty/internal/unixpty"
 )
 
 type unixTerminal struct {
@@ -23,7 +25,7 @@ type unixTerminal struct {
 }
 
 func openTerminal(size Winsize) (terminalDriver, error) {
-	master, slave, err := open()
+	master, slave, err := unixpty.Open()
 	if err != nil {
 		return nil, err
 	}

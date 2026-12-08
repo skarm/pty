@@ -7,9 +7,8 @@ import (
 	"fmt"
 	"os"
 	"syscall"
-	"unsafe"
 
-	"golang.org/x/sys/unix"
+	"github.com/skarm/pty/internal/unixpty"
 )
 
 type unixSlaveRecovery struct {
@@ -18,7 +17,7 @@ type unixSlaveRecovery struct {
 }
 
 type bsdSlaveSettings struct {
-	termios  unix.Termios
+	termios  unixpty.Termios
 	size     Winsize
 	captured bool
 }
@@ -26,9 +25,9 @@ type bsdSlaveSettings struct {
 // recoverFailedStart runs with mu held. A child can attach the slave before
 // exec fails. BSD kernels can revoke the slave when that session leader exits.
 func (t *unixTerminal) recoverFailedStart(startErr error) error {
-	var termios unix.Termios
+	var termios unixpty.Termios
 
-	err := ioctl(t.slave, inputTermiosGet, unsafe.Pointer(&termios)) // #nosec G103 -- The ioctl writes to live Termios storage.
+	err := unixpty.ReadTermios(t.slave, &termios)
 	if !errors.Is(err, syscall.ENOTTY) && !errors.Is(err, syscall.EBADF) && !errors.Is(err, syscall.EIO) && !errors.Is(err, syscall.ENXIO) {
 		return startErr
 	}
@@ -53,7 +52,7 @@ func (t *unixTerminal) restoreSlave() error {
 
 	if !settings.captured {
 		// The master retains the settings until the slave is opened again.
-		if err := ioctl(t.master, inputTermiosGet, unsafe.Pointer(&settings.termios)); err != nil { // #nosec G103 -- Live Termios output buffer.
+		if err := unixpty.ReadTermios(t.master, &settings.termios); err != nil {
 			return fmt.Errorf("pty: read mode before reopening slave: %w", err)
 		}
 	}
@@ -62,6 +61,7 @@ func (t *unixTerminal) restoreSlave() error {
 	if readSize == nil {
 		readSize = getsize
 	}
+
 	var current Winsize
 	if err := readSize(t.master, &current); err != nil {
 		return fmt.Errorf("pty: read size before reopening slave: %w", err)
@@ -72,15 +72,15 @@ func (t *unixTerminal) restoreSlave() error {
 	if !settings.captured || current != (Winsize{}) {
 		settings.size = current
 	}
+
 	settings.captured = true
 
-	// #nosec G304 -- The name comes from the kernel for this still-open PTY.
-	slave, err := os.OpenFile(t.slave.Name(), os.O_RDWR|syscall.O_NOCTTY, 0)
+	slave, err := unixpty.ReopenSlave(t.slave)
 	if err != nil {
 		return fmt.Errorf("pty: reopen slave after failed Start: %w", err)
 	}
 
-	modeErr := ioctl(slave, inputTermiosSet, unsafe.Pointer(&settings.termios)) // #nosec G103 -- Saved Termios stays live across the synchronous ioctl.
+	modeErr := unixpty.SetTermios(slave, &settings.termios)
 	if err := errors.Join(modeErr, setsize(t.master, &settings.size)); err != nil {
 		_ = slave.Close()
 		return fmt.Errorf("pty: restore slave settings after failed Start: %w", err)

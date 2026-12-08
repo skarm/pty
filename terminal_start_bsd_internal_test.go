@@ -9,9 +9,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
-	"unsafe"
 
-	"golang.org/x/sys/unix"
+	"github.com/skarm/pty/internal/unixpty"
 )
 
 func TestStartRetriesAfterExecFailure(t *testing.T) {
@@ -42,8 +41,8 @@ func testStartRetriesAfterExecFailure(t *testing.T, invalidFormat bool) {
 		t.Fatal(err)
 	}
 	_, slave := NativeFiles(terminal)
-	var wantMode unix.Termios
-	if err := ioctl(slave, inputTermiosGet, unsafe.Pointer(&wantMode)); err != nil {
+	var wantMode unixpty.Termios
+	if err := unixpty.ReadTermios(slave, &wantMode); err != nil {
 		t.Fatal(err)
 	}
 
@@ -60,8 +59,8 @@ func testStartRetriesAfterExecFailure(t *testing.T, invalidFormat bool) {
 	}
 
 	_, slave = NativeFiles(terminal)
-	var gotMode unix.Termios
-	if err := ioctl(slave, inputTermiosGet, unsafe.Pointer(&gotMode)); err != nil || gotMode != wantMode {
+	var gotMode unixpty.Termios
+	if err := unixpty.ReadTermios(slave, &gotMode); err != nil || gotMode != wantMode {
 		t.Fatalf("slave mode after failed Start = %+v, %v; want %+v", gotMode, err, wantMode)
 	}
 	var gotSize Winsize

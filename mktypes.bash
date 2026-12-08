@@ -10,6 +10,8 @@ _* | *_)
 	;;
 esac
 
+cd -- "$(dirname -- "$0")/internal/unixpty"
+
 # Prepare every ABI file before replacing any existing generated source.
 godefsDir=$(mktemp -d .godefs.XXXXXX)
 trap 'rm -rf "$godefsDir"' EXIT
@@ -23,26 +25,26 @@ generate() {
 	} | gofmt > "$godefsDir/$2"
 }
 
-typesFile="ztypes_$GOARCH.go"
-typesConstraint=$GOARCH
-case $GOARCH in
-mips|mipsle|mips64|mips64le)
-	typesFile=ztypes_mipsx.go
-	typesConstraint='(mips || mipsle || mips64 || mips64le) && linux'
-	;;
-riscv|riscv64)
-	typesFile=ztypes_riscvx.go
-	typesConstraint='riscv || riscv64'
-	;;
-sparc|sparc64)
-	typesFile=ztypes_sparcx.go
-	typesConstraint='sparc || sparc64'
-	;;
-esac
-
-generate types.go "$typesFile" "$typesConstraint"
-
 case $GOOS in
+linux)
+	typesFile="ztypes_$GOARCH.go"
+	typesConstraint="$GOARCH && linux"
+	case $GOARCH in
+	mips|mipsle|mips64|mips64le)
+		typesFile=ztypes_mipsx.go
+		typesConstraint='(mips || mipsle || mips64 || mips64le) && linux'
+		;;
+	riscv|riscv64)
+		typesFile=ztypes_riscvx.go
+		typesConstraint='(riscv || riscv64) && linux'
+		;;
+	sparc|sparc64)
+		typesFile=ztypes_sparcx.go
+		typesConstraint='(sparc || sparc64) && linux'
+		;;
+	esac
+	generate types.go "$typesFile" "$typesConstraint"
+	;;
 freebsd|dragonfly)
 	generate "types_$GOOS.go" "ztypes_$GOOSARCH.go" "$GOOS && $GOARCH"
 	;;
@@ -51,6 +53,9 @@ netbsd)
 	;;
 openbsd)
 	generate types_openbsd.go ztypes_openbsd_32bit_int.go openbsd
+	;;
+*)
+	exit 0
 	;;
 esac
 
