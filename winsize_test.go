@@ -61,6 +61,38 @@ func TestResizeCopiesAllFields(t *testing.T) {
 	}
 }
 
+func TestConcurrentSizeCallsAndClose(t *testing.T) {
+	terminal := newTerminal(t)
+	const workers = 4
+	ready := make(chan struct{}, workers)
+	done := make(chan error, workers)
+	for id := range workers {
+		go func() {
+			size := pty.Winsize{Rows: 24, Cols: uint16(80 + id)}
+			err := terminal.Resize(size)
+			ready <- struct{}{}
+			for err == nil {
+				if _, err = terminal.Size(); err == nil {
+					size.Rows ^= 1
+					err = terminal.Resize(size)
+				}
+			}
+			done <- err
+		}()
+	}
+	for range workers {
+		<-ready
+	}
+	if err := terminal.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for range workers {
+		if err := <-done; !errors.Is(err, os.ErrClosed) {
+			t.Errorf("size operation during Close: %v", err)
+		}
+	}
+}
+
 func BenchmarkResize(b *testing.B) {
 	terminal, err := pty.Open()
 	if err != nil {
@@ -165,6 +197,28 @@ func BenchmarkSizeOperations(b *testing.B) {
 		for range b.N {
 			if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, syscall.TIOCSWINSZ, uintptr(unsafe.Pointer(&size))); errno != 0 {
 				b.Fatal(errno)
+			}
+		}
+	})
+}
+
+func BenchmarkPTYResizeChangingConcurrent(b *testing.B) {
+	terminal, err := pty.Open()
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = terminal.Close() })
+	var worker atomic.Uint32
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		id := worker.Add(1)
+		size := pty.Winsize{Rows: 24, Cols: uint16(80 + id%128)}
+		for pb.Next() {
+			size.Rows ^= 1
+			if err := terminal.Resize(size); err != nil {
+				b.Error(err)
+				return
 			}
 		}
 	})

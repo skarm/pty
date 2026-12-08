@@ -14,7 +14,7 @@ import (
 )
 
 type unixTerminal struct {
-	mu            sync.Mutex
+	mu            unixTerminalMutex
 	master, slave *os.File
 	unixSlaveRecovery
 	closed, started bool
@@ -95,8 +95,8 @@ func (t *unixTerminal) SetWriteDeadline(deadline time.Time) error {
 }
 
 func (t *unixTerminal) Resize(size Winsize) error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 
 	if t.closed {
 		return os.ErrClosed
@@ -106,8 +106,8 @@ func (t *unixTerminal) Resize(size Winsize) error {
 }
 
 func (t *unixTerminal) Size() (Winsize, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 
 	if t.closed {
 		return Winsize{}, os.ErrClosed

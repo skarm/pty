@@ -18,6 +18,9 @@ import (
 //nolint:gochecknoglobals // All callers must share the Darwin master-allocation lock.
 var ptmxOpenMu sync.Mutex
 
+// Darwin size ioctls can share the lifecycle lock with each other.
+type unixTerminalMutex = sync.RWMutex
+
 func open() (pty, tty *os.File, err error) {
 	ptmxOpenMu.Lock()
 	p, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
