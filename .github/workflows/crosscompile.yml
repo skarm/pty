@@ -47,3 +47,11 @@ jobs:
       # Includes the Windows ConPTY backend and compile-only Plan 9/AIX stubs.
       - name: Cross-build current targets
         run: ./test_crosscompile.sh
+      - name: Cross-build platform-specific tests
+        run: |
+          test_outputs=$(mktemp -d)
+          trap 'rm -rf -- "$test_outputs"' EXIT
+          for target in freebsd/amd64 netbsd/amd64 openbsd/amd64 dragonfly/amd64 solaris/amd64 illumos/amd64 plan9/amd64 aix/ppc64; do
+            echo "Cross-building tests for $target"
+            GOOS="${target%/*}" GOARCH="${target#*/}" go test -c -o "$test_outputs/${target//\//-}.test" .
+          done

@@ -192,7 +192,7 @@ Plan 9 and AIX return `ErrUnsupported`.
 CI is configured for Go 1.26 and 1.27 on Linux, macOS, Windows Server 2022 and
 Windows Server 2025. It includes lint, vet, race checks, repeated lifecycle tests
 and a Linux GC stack-shrink regression. Cross-build checks cover the remaining
-targets in `test_crosscompile.sh`.
+targets in `test_crosscompile.sh` and compile platform-specific test binaries.
 
 Runtime tests have run on macOS and Linux ARM64, FreeBSD/OpenBSD/NetBSD ARM64
 VMs, DragonFly BSD x86-64 under QEMU, and Windows 11 ARM64. Windows amd64 and

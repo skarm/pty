@@ -9,7 +9,13 @@ echo2() {
 
 trap end 0
 end() {
-  [ "$?" = 0 ] && echo2 "Pass." || (echo2 "Fail."; exit 1)
+  status=$?
+  if [ "$status" -eq 0 ]; then
+    echo2 "Pass."
+  else
+    echo2 "Fail."
+  fi
+  exit "$status"
 }
 
 cross() {
@@ -25,13 +31,14 @@ cross() {
 
 set -e
 
-cross linux     amd64 386 arm arm64 ppc64 ppc64le s390x mips mipsle mips64 mips64le riscv64
+cross linux     amd64 386 arm arm64 loong64 ppc64 ppc64le s390x mips mipsle mips64 mips64le riscv64
 cross darwin    amd64 arm64
 cross freebsd   amd64 386 arm arm64 riscv64
 cross netbsd    amd64 386 arm arm64
-cross openbsd   amd64 386 arm arm64
+cross openbsd   amd64 386 arm arm64 ppc64 riscv64
 cross dragonfly amd64
 cross solaris   amd64
+cross illumos   amd64
 
 # Windows ConPTY.
 cross windows amd64 386 arm64
