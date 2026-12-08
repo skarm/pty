@@ -14,8 +14,9 @@ import (
 )
 
 type unixTerminal struct {
-	mu              sync.Mutex
-	master, slave   *os.File
+	mu            sync.Mutex
+	master, slave *os.File
+	unixSlaveRecovery
 	closed, started bool
 	closeOnce       sync.Once
 	closeErr        error
@@ -48,6 +49,11 @@ func (t *unixTerminal) Start(ctx context.Context, command Command) (*Process, er
 	if t.started {
 		return nil, errors.New("pty: terminal already started")
 	}
+
+	if err := t.restoreSlave(); err != nil {
+		return nil, err
+	}
+
 	//nolint:noctx // Process owns context cancellation and terminal teardown together.
 	cmd := exec.Command(command.Path, command.Args...) // #nosec G204 -- Starting the caller-specified executable is the API contract.
 	cmd.Dir, cmd.Env = command.Dir, command.Env
@@ -60,7 +66,7 @@ func (t *unixTerminal) Start(ctx context.Context, command Command) (*Process, er
 	}
 
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return nil, t.recoverFailedStart(err)
 	}
 
 	t.started = true
@@ -121,6 +127,7 @@ func (t *unixTerminal) Close() error {
 		t.closed = true
 		slave := t.slave
 		t.slave = nil
+		t.unixSlaveRecovery = unixSlaveRecovery{}
 		t.mu.Unlock()
 
 		if slave != nil {

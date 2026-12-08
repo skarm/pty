@@ -21,6 +21,10 @@ func (t *unixTerminal) SetMode(mode Mode) error {
 		return errors.New("pty: mode must be set before start")
 	}
 
+	if err := t.restoreSlave(); err != nil {
+		return err
+	}
+
 	var settings syscall.Termios
 	// ioctl synchronously reads into the live termios value.
 	if err := ioctl(t.slave, termiosGet, unsafe.Pointer(&settings)); err != nil { // #nosec G103 -- Typed termios storage remains live during ioctl.
