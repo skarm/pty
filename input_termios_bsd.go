@@ -9,7 +9,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const inputTermiosGet = unix.TIOCGETA
+const (
+	inputTermiosGet = unix.TIOCGETA
+	inputTermiosSet = unix.TIOCSETA
+)
 
 // POSIX terminal disabled-character value from the platform unistd.h.
 const inputEOFDisabled = 255

@@ -8,11 +8,6 @@ import (
 	"github.com/skarm/pty"
 )
 
-const (
-	testTermiosGet = unix.TIOCGETA
-	testTermiosSet = unix.TIOCSETA
-)
-
 const testEOFDisabled = 255
 
 func TestTerminalSendEOFDarwinExternalProcessing(t *testing.T) {

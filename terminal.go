@@ -26,8 +26,9 @@ type Terminal struct {
 // Canonical makes input available one byte at a time; Echo controls local echo.
 type Mode struct{ Echo, Canonical bool }
 
-// SetMode configures the slave before Start. It is supported on Linux and
-// Darwin; other platforms return ErrUnsupported. Other terminal flags are kept.
+// SetMode configures the slave before Start. It is supported on Linux, Darwin,
+// FreeBSD, OpenBSD, NetBSD, and DragonFly BSD. Other platforms return
+// ErrUnsupported. Other terminal flags are kept.
 func (t *Terminal) SetMode(mode Mode) error {
 	if t == nil || t.driver == nil {
 		return os.ErrInvalid

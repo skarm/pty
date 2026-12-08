@@ -30,7 +30,8 @@ terminal, err := pty.Open()
 - `Resize(Winsize) error` — change terminal dimensions.
 - `Size() (Winsize, error)` — read the current dimensions.
 - `SetMode(Mode) error` — configure echo and canonical input before Start on
-  Linux and macOS; other platforms return `ErrUnsupported`.
+  Linux, macOS, FreeBSD, OpenBSD, NetBSD, and DragonFly BSD. Other platforms
+  return `ErrUnsupported`.
 - `Close() error` — release terminal resources; repeated calls are safe.
 - `WriteContext(ctx, []byte) (int, error)` — cancel one input write without
   closing the terminal or killing its process; queued writers also observe ctx.

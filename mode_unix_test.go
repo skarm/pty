@@ -1,4 +1,4 @@
-//go:build linux || darwin
+//go:build linux || darwin || freebsd || openbsd || netbsd || dragonfly
 
 package pty_test
 
@@ -56,23 +56,58 @@ func TestTerminalMode(t *testing.T) {
 }
 
 func TestTerminalSetModePreservesOtherSettings(t *testing.T) {
-	term := newTerminal(t)
-	_, slave := pty.NativeFiles(term)
-	var want unix.Termios
-	configureInput(t, slave, func(settings *unix.Termios) {
-		settings.Iflag |= unix.ICRNL
-		settings.Oflag |= unix.OPOST
-		settings.Lflag |= unix.ISIG | unix.ICANON | unix.ECHO
-		settings.Cc[unix.VMIN] = 3
-		settings.Cc[unix.VTIME] = 7
-		want = *settings
-	})
-	want.Lflag &^= unix.ICANON | unix.ECHO
-	want.Cc[unix.VMIN] = 1
-	want.Cc[unix.VTIME] = 0
-	if err := term.SetMode(pty.Mode{}); err != nil {
-		t.Fatalf("SetMode: %v", err)
+	for _, tc := range []struct {
+		name string
+		mode pty.Mode
+	}{
+		{"noncanonical_silent", pty.Mode{}},
+		{"noncanonical_echo", pty.Mode{Echo: true}},
+		{"canonical_silent", pty.Mode{Canonical: true}},
+		{"canonical_echo", pty.Mode{Echo: true, Canonical: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			term := newTerminal(t)
+			_, slave := pty.NativeFiles(term)
+			configureInput(t, slave, func(settings *unix.Termios) {
+				settings.Iflag |= unix.ICRNL
+				settings.Oflag |= unix.OPOST
+				settings.Lflag |= unix.ISIG
+				settings.Lflag &^= unix.ICANON | unix.ECHO
+				if !tc.mode.Canonical {
+					settings.Lflag |= unix.ICANON
+				}
+				if !tc.mode.Echo {
+					settings.Lflag |= unix.ECHO
+				}
+				settings.Cc[unix.VMIN] = 3
+				settings.Cc[unix.VTIME] = 7
+			})
+			want := readTerminalSettings(t, slave)
+			want.Lflag &^= unix.ICANON | unix.ECHO
+			if !tc.mode.Canonical {
+				want.Cc[unix.VMIN] = 1
+				want.Cc[unix.VTIME] = 0
+			}
+
+			if err := term.SetMode(tc.mode); err != nil {
+				t.Fatalf("SetMode(%+v): %v", tc.mode, err)
+			}
+			got := readTerminalSettings(t, slave)
+			mode := pty.Mode{Echo: got.Lflag&unix.ECHO != 0, Canonical: got.Lflag&unix.ICANON != 0}
+			if mode != tc.mode {
+				t.Errorf("slave mode = %+v, want %+v", mode, tc.mode)
+			}
+			got.Lflag &^= unix.ICANON | unix.ECHO
+			if got != want {
+				t.Errorf("other slave settings = %+v, want %+v", got, want)
+			}
+		})
 	}
+}
+
+func readTerminalSettings(t *testing.T, slave *os.File) unix.Termios {
+	t.Helper()
+
 	raw, err := slave.SyscallConn()
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +122,5 @@ func TestTerminalSetModePreservesOtherSettings(t *testing.T) {
 	if readErr != nil {
 		t.Fatalf("read slave settings: %v", readErr)
 	}
-	if *got != want {
-		t.Fatalf("slave settings after SetMode = %+v, want %+v", *got, want)
-	}
+	return *got
 }
