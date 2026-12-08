@@ -138,7 +138,8 @@ func (t *Terminal) Size() (Winsize, error) {
 }
 
 // Close releases terminal resources and discards unread output. It is idempotent.
-// On Windows, Close interrupts pending I/O and terminates attached console clients.
+// On Windows, Close forcibly terminates and reaps a running direct child and
+// closes ConPTY, which also terminates console clients that are still attached.
 func (t *Terminal) Close() error {
 	if t == nil || t.driver == nil {
 		return os.ErrInvalid

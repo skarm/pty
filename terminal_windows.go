@@ -9,6 +9,7 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -20,6 +21,7 @@ type windowsTerminal struct {
 	console       windows.Handle
 	input, output *os.File
 	size          Winsize
+	process       *Process
 	started       atomic.Bool
 	closed        atomic.Bool
 	finishOnce    sync.Once
@@ -81,10 +83,11 @@ func (t *windowsTerminal) Start(ctx context.Context, command Command) (*Process,
 		return nil, err
 	}
 
+	// Teardown runs off the reader's thread so it can drain ConPTY's final frame.
+	t.process = manageProcess(ctx, process, process.Wait, t.Close, t.finish)
 	t.started.Store(true)
 
-	// Teardown runs off the reader's thread so it can drain ConPTY's final frame.
-	return manageProcess(ctx, process, process.Wait, t.Close, t.finish), nil
+	return t.process, nil
 }
 
 func (t *windowsTerminal) Read(buf []byte) (int, error) {
@@ -95,7 +98,13 @@ func (t *windowsTerminal) Read(buf []byte) (int, error) {
 	return t.output.Read(buf)
 }
 
-func (t *windowsTerminal) Write(buf []byte) (int, error) { return t.input.Write(buf) }
+func (t *windowsTerminal) Write(buf []byte) (int, error) {
+	if t.closed.Load() {
+		return 0, os.ErrClosed
+	}
+
+	return t.input.Write(buf)
+}
 
 func (t *windowsTerminal) SetWriteDeadline(deadline time.Time) error {
 	return t.input.SetWriteDeadline(deadline)
@@ -163,18 +172,16 @@ func (t *windowsTerminal) Size() (Winsize, error) {
 func (t *windowsTerminal) Close() error {
 	t.closeOnce.Do(func() {
 		t.closed.Store(true)
-		// Abort input immediately, but keep draining output while the native
-		// console close flushes its final frame on synchronous Windows versions.
-		t.closeErr = errors.Join(t.input.Close(), closeConsoleOutput(t.output, t.finish))
+		t.closeErr = closeConsole(t.input, t.output, t.terminateChild, t.finish)
 	})
 
 	return t.closeErr
 }
 
-// closeConsoleOutput also releases a finish already blocked flushing output.
-// The reader stays open until finish returns; closing it then aborts any reads
-// still pending after an asynchronous ClosePseudoConsole.
-func closeConsoleOutput(output *os.File, finish func()) error {
+// closeConsole drains output before waiting on a child or an in-progress
+// synchronous console close. Either pipe breaking can abort a connecting
+// client, so keep both open until the direct child has been terminated.
+func closeConsole(input, output *os.File, terminateChild func() error, finish func()) error {
 	drained := make(chan struct{})
 
 	go func() {
@@ -183,13 +190,42 @@ func closeConsoleOutput(output *os.File, finish func()) error {
 		close(drained)
 	}()
 
+	childErr := terminateChild()
+	inputErr := input.Close()
+
 	finish()
 
-	err := output.Close()
+	// Abort any reads still pending after an asynchronous ClosePseudoConsole.
+	outputErr := output.Close()
 
 	<-drained
 
-	return err
+	return errors.Join(childErr, inputErr, outputErr)
+}
+
+// Closing ConPTY while its client is connecting can fail client startup with
+// STATUS_DLL_INIT_FAILED. Explicit Close ends the child before closing ConPTY.
+func (t *windowsTerminal) terminateChild() error {
+	t.mu.Lock()
+	process := t.process
+	t.mu.Unlock()
+
+	if process == nil {
+		return nil
+	}
+
+	if err := process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) && !errors.Is(err, syscall.EINVAL) {
+		var syscallErr *os.SyscallError
+		// Windows reports access denied from TerminateProcess if the child has
+		// already exited. Go reports EINVAL once its wait has released the handle.
+		if !errors.As(err, &syscallErr) || syscallErr.Syscall != "TerminateProcess" || !errors.Is(syscallErr.Err, windows.ERROR_ACCESS_DENIED) {
+			return err
+		}
+	}
+
+	<-process.done
+
+	return nil
 }
 
 func (t *windowsTerminal) finish() {

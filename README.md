@@ -65,7 +65,9 @@ because ConPTY has no equivalent portable graceful signal.
 
 This program runs a command that finishes without interactive input and copies
 its terminal output to stdout. Pass the executable and its arguments on the
-program's command line.
+program's command line. If stdout is a pipe, its reader must keep draining it.
+Canceling the context stops the child and terminal I/O, but a write already
+blocked on stdout can still wait for the pipe reader.
 
 ```go
 package main
@@ -159,9 +161,10 @@ Canceling its context while the child is running kills the child and closes the
 terminal. After the child exits, use Close to abort any remaining output I/O.
 Kill terminates the child process; it does not replace closing the terminal.
 
-On Windows, the library closes ConPTY after the direct child exits. Other
-console clients that are still attached receive `CTRL_CLOSE_EVENT` during
-teardown.
+On Windows, the library closes ConPTY after the direct child exits. An explicit
+Close forcibly terminates and reaps a running direct child before closing
+ConPTY. Other console clients that are still attached receive
+`CTRL_CLOSE_EVENT` during teardown.
 
 Wait reports the process result independently of output consumption. Read
 concurrently while the child runs and continue to EOF before Close. Close

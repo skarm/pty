@@ -18,6 +18,10 @@ func (t *unixTerminal) interrupt(ctx context.Context) error {
 			return err
 		}
 
+		if !t.started {
+			return os.ErrInvalid
+		}
+
 		// TIOCGPGRP writes a 32-bit pid_t even on 64-bit kernels.
 		var group int32
 		if err := ioctlInner(uintptr(fd), unix.TIOCGPGRP, unsafe.Pointer(&group)); err != nil { // #nosec G103 -- Live pid_t storage and a descriptor held by controlInput.
@@ -45,7 +49,7 @@ func (t *unixTerminal) eofByte() (byte, error) {
 	var value byte
 
 	err := t.controlInput(func(fd int) error {
-		if err := checkEOFLineDiscipline(t.slave); err != nil {
+		if err := t.checkEOFLineDiscipline(fd); err != nil {
 			return err
 		}
 

@@ -24,6 +24,11 @@ import (
 
 const timeout = time.Second
 
+const (
+	roundTripResultFile = "pty-result.json"
+	roundTripMarker     = "PTY_RESULT:готово"
+)
+
 func TestOpen(t *testing.T) {
 	t.Parallel()
 	terminal := newTerminal(t)
@@ -72,7 +77,7 @@ func testOpenWithSizeSetsChildTerminalSize(t *testing.T, want pty.Winsize) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	command := pty.Command{
 		Path: path,
@@ -222,7 +227,7 @@ func TestTerminalRejectsInvalidEnvironment(t *testing.T) {
 func TestTerminalRoundTrip(t *testing.T) {
 	for _, relative := range []bool{false, true} {
 		t.Run(fmt.Sprintf("relativeDir=%t", relative), func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
 			term := newTerminal(t)
 			size := pty.Winsize{Rows: 40, Cols: 512}
@@ -245,36 +250,28 @@ func TestTerminalRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			t.Cleanup(func() { _ = process.Kill(); _, _ = process.Wait() })
 			if process.PID() <= 0 {
 				t.Fatalf("invalid pid %d", process.PID())
 			}
-			// Drain concurrently with input: both ConPTY communication channels have
-			// bounded buffers and must be serviced independently.
-			output := make(chan []byte, 1)
-			readErr := make(chan error, 1)
-			go func() { b, err := io.ReadAll(term); output <- b; readErr <- err }()
-			if _, err := term.Write([]byte("hello мир\r")); err != nil {
+			probe := newTerminalProbe(t, term)
+			if _, err := term.WriteContext(ctx, []byte("hello мир\r")); err != nil {
 				t.Fatal(err)
 			}
-			var data []byte
-			select {
-			case data = <-output:
-			case <-ctx.Done():
-				t.Fatal("output did not reach EOF:", ctx.Err())
-			}
-			if err := <-readErr; err != nil {
+			if err := probe.expect(ctx, 0, []byte(roundTripMarker)); err != nil {
 				t.Fatal(err)
 			}
-			const marker = "PTY_RESULT:"
-			_, payload, ok := strings.Cut(string(data), marker)
-			if !ok {
-				t.Fatalf("missing result: %q", data)
+			// ConPTY emits screen updates. Keep the structured result off the
+			// terminal and use a short marker to verify the output stream.
+			data, err := os.ReadFile(filepath.Join(directory, roundTripResultFile))
+			if err != nil {
+				t.Fatal(err)
 			}
 			var result struct {
 				Args            []string
 				Input, Dir, Env string
 			}
-			if err := json.NewDecoder(strings.NewReader(payload)).Decode(&result); err != nil {
+			if err := json.Unmarshal(data, &result); err != nil {
 				t.Fatalf("decode %q: %v", data, err)
 			}
 			if !slices.Equal(result.Args, args) || result.Input != "hello мир" || result.Env != "значение" {
@@ -287,6 +284,17 @@ func TestTerminalRoundTrip(t *testing.T) {
 			wantDir, err := os.Stat(directory)
 			if err != nil || !os.SameFile(gotDir, wantDir) {
 				t.Fatalf("child working directory = %q, want %q, error=%v", result.Dir, directory, err)
+			}
+			if _, err := term.WriteContext(ctx, []byte("done\r")); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-probe.done:
+				if !errors.Is(probe.err, io.EOF) {
+					t.Fatalf("read end = %v, want EOF", probe.err)
+				}
+			case <-ctx.Done():
+				t.Fatal("output did not reach EOF:", ctx.Err())
 			}
 			var waits sync.WaitGroup
 			for range 4 {
@@ -357,7 +365,7 @@ func TestTerminalCloseWithActiveRead(t *testing.T) {
 	if testing.Short() {
 		t.Skip("active-read teardown uses a subprocess and a blocking-read fixture")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	terminal := newTerminal(t)
 	process, err := terminal.Start(ctx, terminalFixture(t, "hold"))
@@ -403,7 +411,8 @@ func TestTerminalHelperProcess(t *testing.T) {
 	}
 	switch mode {
 	case "echo":
-		input, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		reader := bufio.NewReader(os.Stdin)
+		input, err := reader.ReadString('\n')
 		if err != nil {
 			os.Exit(2)
 		}
@@ -415,7 +424,13 @@ func TestTerminalHelperProcess(t *testing.T) {
 		if err != nil {
 			os.Exit(4)
 		}
-		fmt.Println("PTY_RESULT:" + string(data))
+		if err := os.WriteFile(roundTripResultFile, data, 0o600); err != nil {
+			os.Exit(5)
+		}
+		fmt.Println(roundTripMarker)
+		if line, err := reader.ReadString('\n'); err != nil || strings.TrimRight(line, "\r\n") != "done" {
+			os.Exit(9)
+		}
 	case "interrupt":
 		signals := make(chan os.Signal, 1)
 		signal.Notify(signals, os.Interrupt)

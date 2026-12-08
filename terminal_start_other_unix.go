@@ -1,4 +1,4 @@
-//go:build !windows && !plan9 && !aix && !darwin
+//go:build !windows && !plan9 && !aix && !darwin && !freebsd && !openbsd && !netbsd && !dragonfly
 
 package pty
 

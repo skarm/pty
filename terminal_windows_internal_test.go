@@ -39,9 +39,9 @@ func TestConPTYInterruptDoesNotWaitForLifecycleLock(t *testing.T) {
 	}
 }
 
-// TestCloseConsoleOutput models both synchronous final-frame flushing and a
-// close that returns before its output writer disconnects.
-func TestCloseConsoleOutput(t *testing.T) {
+// TestCloseConsole models both synchronous final-frame flushing and a close
+// that returns before its output writer disconnects.
+func TestCloseConsole(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
 		flush            bool
@@ -52,6 +52,12 @@ func TestCloseConsoleOutput(t *testing.T) {
 		{name: "finish leaves writer open"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			input, inputPeer, err := conptyPipe(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = input.Close(); _ = windows.CloseHandle(inputPeer) })
+
 			output, writer, err := conptyPipe(true)
 			if err != nil {
 				t.Fatal(err)
@@ -75,13 +81,18 @@ func TestCloseConsoleOutput(t *testing.T) {
 					}
 				})
 			}
+			terminateChild := func() error {
+				// Closing input first can fail a child that is still attaching.
+				_, err := input.Write([]byte{1})
+				return err
+			}
 			if tc.alreadyFinishing {
 				go finish()
 				<-entered
 			}
 
 			closed := make(chan error, 1)
-			go func() { closed <- closeConsoleOutput(output, finish) }()
+			go func() { closed <- closeConsole(input, output, terminateChild, finish) }()
 			select {
 			case err := <-closed:
 				if err != nil {

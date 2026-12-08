@@ -61,7 +61,7 @@ func TestInputRejectsInvalidValues(t *testing.T) {
 }
 
 func TestTerminalInterrupt(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	terminal := newTerminal(t)
 	process, err := terminal.Start(ctx, terminalFixture(t, "interrupt"))

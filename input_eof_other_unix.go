@@ -2,6 +2,4 @@
 
 package pty
 
-import "os"
-
-func checkEOFLineDiscipline(*os.File) error { return nil }
+func (*unixTerminal) checkEOFLineDiscipline(int) error { return nil }

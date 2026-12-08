@@ -80,7 +80,6 @@ func TestTerminalSetModePreservesOtherSettings(t *testing.T) {
 				settings.Cc[unix.VTIME] = 7
 			})
 			want := readTerminalSettings(t, slave)
-			want.Lflag &^= unix.ICANON | unix.ECHO
 			if !tc.mode.Canonical {
 				want.Cc[unix.VMIN] = 1
 				want.Cc[unix.VTIME] = 0
@@ -94,7 +93,13 @@ func TestTerminalSetModePreservesOtherSettings(t *testing.T) {
 			if mode != tc.mode {
 				t.Errorf("slave mode = %+v, want %+v", mode, tc.mode)
 			}
+			want.Lflag &^= unix.ICANON | unix.ECHO
 			got.Lflag &^= unix.ICANON | unix.ECHO
+			if tc.mode.Canonical {
+				// The kernel may mark queued input for reprocessing when ICANON is enabled.
+				want.Lflag &^= unix.PENDIN
+				got.Lflag &^= unix.PENDIN
+			}
 			if got != want {
 				t.Errorf("other slave settings = %+v, want %+v", got, want)
 			}

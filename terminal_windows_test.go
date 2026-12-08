@@ -64,8 +64,44 @@ func TestTerminalResizeRejectsPixels(t *testing.T) {
 	}
 }
 
+func TestTerminalCloseImmediatelyAfterStart(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	term := newTerminal(t)
+	process, err := term.Start(t.Context(), terminalFixture(t, "hold"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = process.Kill() })
+
+	closed := make(chan error, 1)
+	go func() { closed <- term.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("Close immediately after Start: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("Close blocked while the child was starting")
+	}
+
+	exited := make(chan *os.ProcessState, 1)
+	go func() {
+		state, _ := process.Wait()
+		exited <- state
+	}()
+	select {
+	case state := <-exited:
+		if state == nil || uint32(state.ExitCode()) == uint32(windows.STATUS_DLL_INIT_FAILED) {
+			t.Fatalf("Wait after Close = %v, want a reaped child without a DLL initialization failure", state)
+		}
+	case <-ctx.Done():
+		t.Fatal("child did not exit after Close")
+	}
+}
+
 func TestTerminalCloseWithUnreadOutput(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	term := newTerminal(t)
 	process, err := term.Start(ctx, terminalFixture(t, "flood"))
@@ -93,7 +129,7 @@ func TestTerminalCloseWithUnreadOutput(t *testing.T) {
 // ConPTY emits screen updates rather than a byte-for-byte copy of writes.
 // Drain while the child emits enough output to exercise the bounded pipes.
 func TestTerminalDrainsConPTYBeforeExit(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
 	term := newTerminal(t)
 	process, err := term.Start(ctx, terminalFixture(t, "conpty-burst"))

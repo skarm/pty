@@ -70,6 +70,16 @@ func TestTerminalSendEOFRejectsLinuxNoncanonicalDiscipline(t *testing.T) {
 	if n, err := term.SendEOF(t.Context()); n != 0 || !errors.Is(err, pty.ErrUnsupported) {
 		t.Fatalf("SendEOF with N_NULL = %d, %v, want 0 and ErrUnsupported", n, err)
 	}
+
+	child, err := term.Start(t.Context(), pty.Command{Path: "/bin/sleep", Args: []string{"30"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = child.Kill(); _, _ = child.Wait() })
+
+	if n, err := term.SendEOF(t.Context()); n != 0 || !errors.Is(err, pty.ErrUnsupported) {
+		t.Fatalf("SendEOF with N_NULL after Start = %d, %v, want 0 and ErrUnsupported", n, err)
+	}
 }
 
 func TestTerminalSendEOFUsesDisciplineInsteadOfTermiosLine(t *testing.T) {

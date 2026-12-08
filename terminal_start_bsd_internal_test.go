@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build darwin || freebsd || openbsd || netbsd || dragonfly
 
 package pty
 
@@ -7,25 +7,26 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
-func TestDarwinStartRetriesAfterExecFailure(t *testing.T) {
+func TestStartRetriesAfterExecFailure(t *testing.T) {
 	for _, invalidFormat := range []bool{false, true} {
 		name := "missing executable"
 		if invalidFormat {
 			name = "invalid executable format"
 		}
 		t.Run(name, func(t *testing.T) {
-			testDarwinStartRetriesAfterExecFailure(t, invalidFormat)
+			testStartRetriesAfterExecFailure(t, invalidFormat)
 		})
 	}
 }
 
-func testDarwinStartRetriesAfterExecFailure(t *testing.T, invalidFormat bool) {
+func testStartRetriesAfterExecFailure(t *testing.T, invalidFormat bool) {
 	t.Helper()
 	terminal, err := Open()
 	if err != nil {
@@ -41,8 +42,8 @@ func testDarwinStartRetriesAfterExecFailure(t *testing.T, invalidFormat bool) {
 		t.Fatal(err)
 	}
 	_, slave := NativeFiles(terminal)
-	var wantMode syscall.Termios
-	if err := ioctl(slave, syscall.TIOCGETA, unsafe.Pointer(&wantMode)); err != nil {
+	var wantMode unix.Termios
+	if err := ioctl(slave, inputTermiosGet, unsafe.Pointer(&wantMode)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -59,8 +60,8 @@ func testDarwinStartRetriesAfterExecFailure(t *testing.T, invalidFormat bool) {
 	}
 
 	_, slave = NativeFiles(terminal)
-	var gotMode syscall.Termios
-	if err := ioctl(slave, syscall.TIOCGETA, unsafe.Pointer(&gotMode)); err != nil || gotMode != wantMode {
+	var gotMode unix.Termios
+	if err := ioctl(slave, inputTermiosGet, unsafe.Pointer(&gotMode)); err != nil || gotMode != wantMode {
 		t.Fatalf("slave mode after failed Start = %+v, %v; want %+v", gotMode, err, wantMode)
 	}
 	var gotSize Winsize

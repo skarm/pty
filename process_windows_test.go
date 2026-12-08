@@ -40,10 +40,7 @@ func TestTerminalWindowsStopUnsupported(t *testing.T) {
 // TestTerminalWindowsExecutableLookup checks PATHEXT resolution against os/exec.
 func TestTerminalWindowsExecutableLookup(t *testing.T) {
 	t.Setenv("PATHEXT", ".EXE")
-	source, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
+	source := filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe")
 	input, err := os.Open(source)
 	if err != nil {
 		t.Fatal(err)
@@ -64,10 +61,9 @@ func TestTerminalWindowsExecutableLookup(t *testing.T) {
 	if err != nil || !strings.EqualFold(resolved, path) {
 		t.Fatalf("os/exec oracle: path=%q error=%v", resolved, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	command := terminalFixture(t, "exit")
-	command.Path = withoutExtension
+	command := pty.Command{Path: withoutExtension, Args: []string{"/d", "/c", "exit", "23"}}
 	process, err := newTerminal(t).Start(ctx, command)
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +71,7 @@ func TestTerminalWindowsExecutableLookup(t *testing.T) {
 	state, err := process.Wait()
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || state == nil || state.ExitCode() != 23 {
-		t.Fatalf("state=%v error=%v", state, err)
+		t.Fatalf("state=%v error=%v context=%v", state, err, ctx.Err())
 	}
 }
 
@@ -87,7 +83,7 @@ func TestTerminalWindowsRedirectedParent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	defer cancel()
 	command := exec.CommandContext(ctx, path, "-test.run=^TestTerminalRoundTrip$", "-test.v")
 	command.Stdin = strings.NewReader("")

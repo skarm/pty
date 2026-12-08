@@ -2,8 +2,7 @@
 //
 // [Open] creates a [Terminal] with 80 columns and 24 rows. Terminal implements
 // io.ReadWriteCloser and owns its input, output and dimensions; a [Process]
-// owns the child process. Call [Terminal.Resize] before [Terminal.Start] when
-// the child needs a different initial size.
+// owns the child process. Use [OpenWithSize] to select a different initial size.
 //
 // # Starting a process
 //

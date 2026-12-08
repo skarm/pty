@@ -15,6 +15,14 @@ import (
 	"github.com/skarm/pty"
 )
 
+func (p *terminalProbe) output() string {
+	p.mu.Lock()
+	v := string(p.data)
+	p.mu.Unlock()
+
+	return v
+}
+
 func TestChildStdioHelper(t *testing.T) {
 	mode := fixtureMode("PTY_STDIO_HELPER")
 	switch mode {
@@ -30,7 +38,7 @@ func TestChildStdioHelper(t *testing.T) {
 }
 
 func checkChildStdioBlocking() {
-	for fd := 0; fd < 3; fd++ {
+	for fd := range 3 {
 		flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFL, 0)
 		if err != nil || flags&unix.O_NONBLOCK != 0 {
 			fmt.Printf("NONBLOCK:%d:%v\n", fd, err)
