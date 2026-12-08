@@ -2,7 +2,6 @@ package pty
 
 import (
 	"context"
-	"errors"
 	"os"
 	"os/exec"
 )
@@ -50,8 +49,10 @@ func (p *Process) Kill() error {
 
 // Stop requests a graceful exit and waits for the child. If ctx expires while
 // waiting, it kills the child and waits for it to be reaped, then returns the
-// context error. Stop only affects the direct child, not its descendants. On
-// platforms without a graceful termination signal it returns ErrUnsupported.
+// context error. Stop sends signals only to the direct child. The operating
+// system can signal other processes when the child's terminal session ends.
+// On platforms without a graceful termination signal, Stop returns
+// ErrUnsupported for both running and exited processes.
 func (p *Process) Stop(ctx context.Context) error {
 	if p == nil || p.process == nil || p.done == nil || ctx == nil {
 		return os.ErrInvalid
@@ -61,39 +62,7 @@ func (p *Process) Stop(ctx context.Context) error {
 		return err
 	}
 
-	select {
-	case <-p.done:
-		return p.err
-	default:
-	}
-
-	if err := terminateProcess(p.process); err != nil {
-		if errors.Is(err, os.ErrProcessDone) {
-			<-p.done
-			return p.err
-		}
-
-		return err
-	}
-
-	select {
-	case <-p.done:
-		return p.err
-	case <-ctx.Done():
-		select {
-		case <-p.done:
-			return p.err
-		default:
-		}
-
-		if err := p.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			return errors.Join(ctx.Err(), err)
-		}
-
-		<-p.done
-
-		return ctx.Err()
-	}
+	return p.stop(ctx)
 }
 
 // Wait returns the exit state and error. An unsuccessful exit returns an
@@ -110,16 +79,21 @@ func (p *Process) Wait() (*os.ProcessState, error) {
 
 func manageProcess(ctx context.Context, process *os.Process, wait func() (*os.ProcessState, error), closeTerminal func() error, finish func()) *Process {
 	p := &Process{process: process, done: make(chan struct{})}
-	stop := context.AfterFunc(ctx, func() {
-		// Kill is asynchronous. Reap first so PTY teardown cannot wake the
-		// child with EOF and let it exit successfully before the signal acts.
-		// A failed kill must not prevent terminal I/O from being closed.
-		if err := process.Kill(); err == nil {
-			<-p.done
-		}
 
-		_ = closeTerminal()
-	})
+	var stop func() bool
+
+	if ctx.Done() != nil {
+		stop = context.AfterFunc(ctx, func() {
+			// Kill is asynchronous. Reap first so PTY teardown cannot wake the
+			// child with EOF and let it exit successfully before the signal acts.
+			// A failed kill must not prevent terminal I/O from being closed.
+			if err := process.Kill(); err == nil {
+				<-p.done
+			}
+
+			_ = closeTerminal()
+		})
+	}
 
 	go func() {
 		p.state, p.err = wait()
@@ -127,7 +101,9 @@ func manageProcess(ctx context.Context, process *os.Process, wait func() (*os.Pr
 			p.err = &exec.ExitError{ProcessState: p.state}
 		}
 
-		stop()
+		if stop != nil {
+			stop()
+		}
 		// Publish the exit result before teardown, which may wait for output to drain.
 		close(p.done)
 

@@ -3,12 +3,15 @@
 package pty
 
 import (
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestConsoleEnvironment(t *testing.T) {
@@ -43,6 +46,21 @@ func TestConsoleEnvironment(t *testing.T) {
 			want: []uint16{65, 61, 0xfffd, 0xfffd, 0, 0},
 		},
 		{
+			name: "preserve unpaired UTF-16 surrogate",
+			env:  []string{"A=\xed\xa0\x80"},
+			want: []uint16{65, 61, 0xd800, 0, 0},
+		},
+		{
+			name: "sort supplementary character in UTF-16 order",
+			env:  []string{"！=2", "🌞=1"},
+			want: []uint16{0xd83c, 0xdf1e, 61, 49, 0, 0xff01, 61, 50, 0, 0},
+		},
+		{
+			name: "compare Unicode names without case",
+			env:  []string{"Ω=2", "α=1"},
+			want: []uint16{0x3b1, 61, 49, 0, 0x3a9, 61, 50, 0, 0},
+		},
+		{
 			name: "separator in value",
 			env:  []string{"A=="},
 			want: []uint16{65, 61, 61, 0, 0},
@@ -68,6 +86,14 @@ func TestConsoleEnvironment(t *testing.T) {
 				t.Fatalf("input changed: got %q want %q", tc.env, before)
 			}
 		})
+	}
+}
+
+func TestAbortConsoleProcessReturnsTerminationError(t *testing.T) {
+	startErr := errors.New("test start failure")
+	err := abortConsoleProcess(0, startErr)
+	if !errors.Is(err, startErr) || !errors.Is(err, windows.ERROR_INVALID_HANDLE) {
+		t.Fatalf("abortConsoleProcess = %v, want original error and ERROR_INVALID_HANDLE", err)
 	}
 }
 

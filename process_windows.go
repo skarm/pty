@@ -3,12 +3,13 @@ package pty
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode/utf16"
+	"unicode"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -110,18 +111,32 @@ func startConsoleProcess(ctx context.Context, console windows.Handle, command Co
 
 	process, err := os.FindProcess(int(info.ProcessId))
 	if err != nil {
-		_ = windows.TerminateProcess(info.Process, 1)
-		return nil, err
+		return nil, abortConsoleProcess(info.Process, err)
 	}
 
 	if _, err := windows.ResumeThread(info.Thread); err != nil {
-		_ = process.Kill()
-		_, _ = process.Wait()
-
-		return nil, err
+		return nil, errors.Join(abortConsoleProcess(info.Process, err), process.Release())
 	}
 
 	return process, nil
+}
+
+// abortConsoleProcess uses the handle returned by CreateProcess to roll back a launch.
+func abortConsoleProcess(handle windows.Handle, startErr error) error {
+	if err := windows.TerminateProcess(handle, 1); err != nil {
+		return errors.Join(startErr, os.NewSyscallError("TerminateProcess", err))
+	}
+
+	result, err := windows.WaitForSingleObject(handle, windows.INFINITE)
+	if err != nil {
+		return errors.Join(startErr, os.NewSyscallError("WaitForSingleObject", err))
+	}
+
+	if result != windows.WAIT_OBJECT_0 {
+		return errors.Join(startErr, fmt.Errorf("pty: waiting for aborted process returned status %#x", result))
+	}
+
+	return startErr
 }
 
 func consoleEnvironment(env []string) ([]uint16, error) {
@@ -129,45 +144,88 @@ func consoleEnvironment(env []string) ([]uint16, error) {
 		return []uint16{0, 0}, nil
 	}
 
-	for _, value := range env {
-		if strings.ContainsRune(value, 0) {
-			return nil, errors.New("pty: environment contains NUL")
-		}
-
-		if consoleEnvironmentKey(value) == "" {
-			return nil, errors.New("pty: environment entry must contain a name and '='")
-		}
+	type entry struct {
+		units, key []uint16
+		asciiKey   string
 	}
-
-	type entry struct{ key, value string }
 
 	entries := make([]entry, len(env))
 	capacity := 1
 
-	for i, value := range env {
-		// Fold each key once instead of allocating during sort comparisons.
-		entries[i] = entry{key: strings.ToUpper(consoleEnvironmentKey(value)), value: value}
-		capacity++
+	var ordinal *windows.LazyProc
 
-		for _, r := range value {
-			capacity += utf16.RuneLen(r)
+	for i, value := range env {
+		// Go's Windows environment strings can contain unpaired UTF-16 surrogates.
+		units, err := windows.UTF16FromString(value)
+		if err != nil {
+			return nil, errors.New("pty: environment contains NUL")
+		}
+
+		name := consoleEnvironmentKey(value)
+		if name == "" {
+			return nil, errors.New("pty: environment entry must contain a name and '='")
+		}
+
+		// Start at index one to preserve the leading '=' in drive-directory keys.
+		keyEnd := 1 + slices.Index(units[1:], '=')
+		entries[i] = entry{units: units, key: units[:keyEnd]}
+		capacity += len(units)
+
+		if strings.IndexFunc(name, func(r rune) bool { return r > unicode.MaxASCII }) == -1 {
+			entries[i].asciiKey = strings.ToUpper(name)
+		} else if ordinal == nil {
+			ordinal = windows.NewLazySystemDLL("kernel32.dll").NewProc("CompareStringOrdinal")
+			if err := ordinal.Find(); err != nil {
+				return nil, err
+			}
 		}
 	}
 
-	slices.SortFunc(entries, func(a, b entry) int { return strings.Compare(a.key, b.key) })
-	// Use the exact UTF-16 capacity so Unicode-heavy values do not retain
-	// excess space. Encode directly without joined strings or []rune.
-	block := make([]uint16, 0, capacity)
+	var compareErr error
 
-	for _, entry := range entries {
-		for _, r := range entry.value {
-			block = utf16.AppendRune(block, r)
+	slices.SortFunc(entries, func(a, b entry) int {
+		if a.asciiKey != "" && b.asciiKey != "" {
+			return strings.Compare(a.asciiKey, b.asciiKey)
 		}
 
-		block = append(block, 0)
+		result, err := compareConsoleEnvironmentNames(ordinal, a.key, b.key)
+		if err != nil && compareErr == nil {
+			compareErr = err
+		}
+
+		return result
+	})
+
+	if compareErr != nil {
+		return nil, compareErr
+	}
+
+	block := make([]uint16, 0, capacity)
+	for _, entry := range entries {
+		block = append(block, entry.units...)
 	}
 
 	return append(block, 0), nil
+}
+
+func compareConsoleEnvironmentNames(ordinal *windows.LazyProc, a, b []uint16) (int, error) {
+	// The native comparison uses the OS uppercase table in UTF-16 ordinal order.
+	// Pass explicit key lengths because the buffers also contain '=' and values.
+	const ignoreCase = 1
+
+	// #nosec G103 -- The UTF-16 slices are live across the synchronous comparison.
+	result, _, err := ordinal.Call(uintptr(unsafe.Pointer(&a[0])), uintptr(len(a)),
+		uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)), ignoreCase)
+	switch result {
+	case 1:
+		return -1, nil
+	case 2:
+		return 0, nil
+	case 3:
+		return 1, nil
+	default:
+		return 0, os.NewSyscallError("CompareStringOrdinal", err)
+	}
 }
 
 // consoleEnvironmentKey keeps the leading '=' of Windows drive-directory keys.

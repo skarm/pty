@@ -55,9 +55,10 @@ concurrently. A nonzero exit status returns an `*exec.ExitError`. The library
 reaps the child even if Wait is not called.
 
 On Unix, Stop sends SIGTERM to the direct child and waits; if its context
-expires, Stop kills and reaps the child and returns the context error. It does
-not terminate descendants or close the terminal. Windows returns ErrUnsupported
-for Stop because ConPTY has no equivalent portable graceful signal.
+expires, Stop kills and reaps the child and returns the context error. Stop
+leaves the terminal open. The operating system can signal other processes when
+the child's terminal session ends. Windows returns ErrUnsupported for Stop
+because ConPTY has no equivalent portable graceful signal.
 
 ## Example
 
@@ -75,6 +76,7 @@ import (
     "log"
     "os"
     "os/signal"
+    "syscall"
 
     "github.com/skarm/pty"
 )
@@ -96,6 +98,14 @@ func run(ctx context.Context, args []string) error {
     if err != nil {
         return err
     }
+    // A descendant can keep the PTY open after the direct child exits.
+    // Let Start handle cancellation while that child is still running.
+    stopOutput := context.AfterFunc(ctx, func() {
+        _, _ = process.Wait()
+        _ = terminal.Close()
+    })
+    defer stopOutput()
+
     _, readErr := io.Copy(os.Stdout, terminal)
     if readErr != nil {
         _ = process.Kill()
@@ -105,6 +115,11 @@ func run(ctx context.Context, args []string) error {
 }
 
 func main() {
+    // Let writes to a broken stdout pipe return an error so run can reap the child.
+    brokenPipe := make(chan os.Signal, 1)
+    signal.Notify(brokenPipe, syscall.SIGPIPE)
+    defer signal.Stop(brokenPipe)
+
     ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
     defer stop()
     if err := run(ctx, os.Args[1:]); err != nil {
@@ -142,6 +157,10 @@ A terminal permits one successful Start. A failed Start may be retried.
 Canceling its context while the child is running kills the child and closes the
 terminal. After the child exits, use Close to abort any remaining output I/O.
 Kill terminates the child process; it does not replace closing the terminal.
+
+On Windows, the library closes ConPTY after the direct child exits. Other
+console clients that are still attached receive `CTRL_CLOSE_EVENT` during
+teardown.
 
 Wait reports the process result independently of output consumption. Read
 concurrently while the child runs and continue to EOF before Close. Close

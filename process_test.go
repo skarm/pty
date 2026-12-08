@@ -94,12 +94,24 @@ func TestTerminalCancellation(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("cancellation did not stop child")
 	}
-	// Join terminal teardown even if context cancellation is still completing.
-	if err := term.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := term.Resize(pty.Winsize{Rows: 20, Cols: 60}); !errors.Is(err, os.ErrClosed) {
-		t.Fatalf("resize after close: %v", err)
+	// Wait can return before the cancellation callback closes the terminal.
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	poll := time.NewTicker(5 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		_, err := term.Size()
+		if errors.Is(err, os.ErrClosed) {
+			return
+		}
+		if err != nil {
+			t.Fatalf("terminal size after cancellation: %v", err)
+		}
+		select {
+		case <-poll.C:
+		case <-deadline.C:
+			t.Fatal("cancellation did not close the terminal")
+		}
 	}
 }
 
@@ -125,6 +137,31 @@ func BenchmarkStartWait(b *testing.B) {
 		if waitErr != nil || closeErr != nil {
 			b.Fatal(waitErr, closeErr)
 		}
+	}
+}
+
+func TestTerminalWindowsStopUnsupported(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("ConPTY is only available on Windows")
+	}
+	term := newTerminal(t)
+	process, err := term.Start(t.Context(), terminalFixture(t, "hold"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = process.Kill(); _, _ = process.Wait() })
+
+	if err := process.Stop(t.Context()); !errors.Is(err, pty.ErrUnsupported) {
+		t.Fatalf("Stop while running = %v", err)
+	}
+	if err := process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := process.Wait(); err == nil {
+		t.Fatal("killed process reported success")
+	}
+	if err := process.Stop(t.Context()); !errors.Is(err, pty.ErrUnsupported) {
+		t.Fatalf("Stop after Wait = %v", err)
 	}
 }
 

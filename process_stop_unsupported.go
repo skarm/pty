@@ -2,6 +2,6 @@
 
 package pty
 
-import "os"
+import "context"
 
-func terminateProcess(*os.Process) error { return ErrUnsupported }
+func (p *Process) stop(context.Context) error { return ErrUnsupported }
