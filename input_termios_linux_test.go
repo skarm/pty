@@ -1,8 +1,10 @@
 package pty_test
 
 import (
+	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -79,6 +81,38 @@ func TestTerminalSendEOFRejectsLinuxNoncanonicalDiscipline(t *testing.T) {
 
 	if n, err := term.SendEOF(t.Context()); n != 0 || !errors.Is(err, pty.ErrUnsupported) {
 		t.Fatalf("SendEOF with N_NULL after Start = %d, %v, want 0 and ErrUnsupported", n, err)
+	}
+}
+
+func TestTerminalSendEOFAfterStart(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	terminal := newTerminal(t)
+	if err := terminal.SetMode(pty.Mode{Canonical: true, Echo: false}); err != nil {
+		t.Fatal(err)
+	}
+	child, err := terminal.Start(ctx, pty.Command{Path: "/bin/cat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = child.Kill(); _, _ = child.Wait() })
+	probe := newTerminalProbe(t, terminal)
+
+	pending := []byte("pending input without a newline")
+	if n, err := terminal.WriteContext(ctx, pending); n != len(pending) || err != nil {
+		t.Fatalf("write pending line = %d, %v; want %d, nil", n, err, len(pending))
+	}
+	if n, err := terminal.SendEOF(ctx); n != 1 || err != nil {
+		t.Fatalf("SendEOF with pending line = %d, %v; want 1, nil", n, err)
+	}
+	if err := probe.expect(ctx, 0, pending); err != nil {
+		t.Fatalf("cat did not receive the pending line: %v", err)
+	}
+	if n, err := terminal.SendEOF(ctx); n != 1 || err != nil {
+		t.Fatalf("SendEOF with empty line = %d, %v; want 1, nil", n, err)
+	}
+	if _, err := child.Wait(); err != nil {
+		t.Fatalf("cat did not exit successfully after EOF: %v", err)
 	}
 }
 
