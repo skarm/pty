@@ -3,78 +3,33 @@
 package unixpty
 
 import (
-	"context"
 	"errors"
 	"os"
 	"slices"
-	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
 
-// Interrupt sends SIGINT to the terminal's foreground process group.
-func Interrupt(ctx context.Context, master *os.File) error {
-	return control(master, func(fd int) error {
-		// TIOCGPGRP writes a 32-bit pid_t even on 64-bit kernels.
-		var group int32
-		if err := ioctlInner(uintptr(fd), unix.TIOCGPGRP, unsafe.Pointer(&group)); err != nil { // #nosec G103 -- Live pid_t storage and a descriptor held by control.
-			return err
-		}
-
-		caller, err := unix.Getpgid(0)
-		if err != nil {
-			return err
-		}
-
-		if group <= 0 || int(group) == caller {
-			return os.ErrInvalid
-		}
-
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-
-		return unix.Kill(-int(group), unix.SIGINT)
-	})
-}
-
 // EOFByte reports the canonical EOF byte if the line discipline can interpret it.
 // A nil slave means the caller has released its descriptor after starting a child.
-func EOFByte(master, slave *os.File) (byte, bool, error) {
-	var (
-		value     byte
-		supported bool
-	)
+func EOFByte(master, slave *os.File, child *os.Process) (byte, bool, error) {
+	settings, err := readInputTermios(master, slave, child)
+	if err != nil || settings == nil {
+		return 0, false, err
+	}
 
-	err := control(master, func(fd int) error {
-		canonical, err := hasCanonicalDiscipline(fd, slave)
-		if err != nil || !canonical {
-			return err
-		}
+	eof := settings.Cc[unix.VEOF]
+	if settings.Lflag&unix.ICANON == 0 || eof == inputEOFDisabled {
+		return 0, false, nil
+	}
 
-		settings, err := unix.IoctlGetTermios(fd, inputTermiosGet)
-		if err != nil {
-			return err
-		}
+	const highBit = 0x80
 
-		eof := settings.Cc[unix.VEOF]
-		if settings.Lflag&unix.ICANON == 0 || eof == inputEOFDisabled {
-			return nil
-		}
+	if (settings.Iflag&unix.ISTRIP != 0 && eof&highBit != 0) || inputInterceptsEOF(settings, eof) {
+		return 0, false, nil
+	}
 
-		const highBit = 0x80
-
-		if (settings.Iflag&unix.ISTRIP != 0 && eof&highBit != 0) || inputInterceptsEOF(settings, eof) {
-			return nil
-		}
-
-		value = eof
-		supported = true
-
-		return nil
-	})
-
-	return value, supported, err
+	return eof, true, nil
 }
 
 // These actions take precedence over EOF in the ordinary canonical discipline.

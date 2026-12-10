@@ -2,6 +2,19 @@
 
 package unixpty
 
-import "os"
+import (
+	"os"
 
-func hasCanonicalDiscipline(int, *os.File) (bool, error) { return true, nil }
+	"golang.org/x/sys/unix"
+)
+
+func readFileTermios(file *os.File) (*unix.Termios, error) {
+	var settings *unix.Termios
+
+	err := control(file, func(fd int) (err error) {
+		settings, err = unix.IoctlGetTermios(fd, inputTermiosGet)
+		return err
+	})
+
+	return settings, err
+}

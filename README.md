@@ -156,6 +156,11 @@ input. Windows has no equivalent canonical EOF operation in ConPTY. Ctrl+Z
 interpretation depends on the client application, so the library returns
 `ErrUnsupported` without sending input.
 
+On Linux, if the slave is exclusive and reopening it returns `EBUSY`,
+`SendEOF` can inspect a matching stdio descriptor of the direct child.
+This requires Linux 5.6 or later and permission to use `pidfd_getfd` on
+the child. If no such descriptor can be inspected, `SendEOF` returns `EBUSY`.
+
 ## Lifecycle
 
 A terminal permits one successful Start. A failed Start may be retried.

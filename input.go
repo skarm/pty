@@ -9,6 +9,12 @@ import (
 	"time"
 )
 
+type terminalInput struct {
+	gate           chan struct{}
+	deadlineUpdate sync.WaitGroup
+	expireDeadline func()
+}
+
 // WriteContext sends input, returning the number of bytes accepted by the
 // terminal. Cancellation interrupts this operation without closing the terminal
 // or killing its process. A partial write is not rolled back and must not be
@@ -75,8 +81,8 @@ func (t *Terminal) withWriteContext(ctx context.Context, operation func() (int, 
 	}
 
 	select {
-	case t.writeGate <- struct{}{}:
-		defer func() { <-t.writeGate }()
+	case t.input.gate <- struct{}{}:
+		defer func() { <-t.input.gate }()
 	case <-ctx.Done():
 		return 0, ctx.Err()
 	}
@@ -98,14 +104,20 @@ func (t *Terminal) writeWithDeadline(ctx context.Context, operation func() (int,
 		return 0, err
 	}
 
-	var expire sync.Once
+	// The write gate lets operations reuse the callback and its completion state.
+	input := t.input
+	if input.expireDeadline == nil {
+		// Capture the shared state and driver because a Terminal value can be copied.
+		driver := t.driver
+		input.expireDeadline = func() {
+			defer input.deadlineUpdate.Done()
 
-	stop := context.AfterFunc(ctx, func() {
-		expire.Do(func() {
-			// Closing the terminal also aborts the write.
-			_ = t.driver.SetWriteDeadline(time.Now())
-		})
-	})
+			_ = driver.SetWriteDeadline(time.Now())
+		}
+	}
+
+	input.deadlineUpdate.Add(1)
+	stop := context.AfterFunc(ctx, input.expireDeadline)
 
 	var n int
 
@@ -114,10 +126,11 @@ func (t *Terminal) writeWithDeadline(ctx context.Context, operation func() (int,
 		n, err = operation()
 	}
 
-	if !stop() {
-		// Suppress an unstarted deadline update or wait for it to finish
-		// before clearing the deadline and admitting the next writer.
-		expire.Do(func() {})
+	if stop() {
+		input.deadlineUpdate.Done()
+	} else {
+		// Clear the deadline only after the callback has finished updating it.
+		input.deadlineUpdate.Wait()
 	}
 
 	resetErr := t.driver.SetWriteDeadline(time.Time{})

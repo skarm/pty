@@ -223,7 +223,7 @@ func (t *windowsTerminal) terminateChild() error {
 		}
 	}
 
-	<-process.done
+	<-process.result.done
 
 	return nil
 }

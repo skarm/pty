@@ -1,6 +1,7 @@
 package unixpty
 
 import (
+	"errors"
 	"os"
 	"unsafe"
 
@@ -15,7 +16,24 @@ const (
 // POSIX terminal disabled-character value from the platform unistd.h.
 const inputEOFDisabled = 0
 
-func hasCanonicalDiscipline(masterFD int, slave *os.File) (bool, error) {
+func readInputTermios(master, slave *os.File, child *os.Process) (*unix.Termios, error) {
+	var settings *unix.Termios
+
+	err := control(master, func(fd int) error {
+		canonical, err := hasCanonicalDiscipline(fd, slave, child)
+		if err != nil || !canonical {
+			return err
+		}
+
+		settings, err = unix.IoctlGetTermios(fd, inputTermiosGet)
+
+		return err
+	})
+
+	return settings, err
+}
+
+func hasCanonicalDiscipline(masterFD int, slave *os.File, child *os.Process) (bool, error) {
 	// TIOCGETD reports the discipline of the descriptor itself, while
 	// TCGETS reports slave settings with a mutable c_line field.
 	var (
@@ -27,7 +45,7 @@ func hasCanonicalDiscipline(masterFD int, slave *os.File) (bool, error) {
 	if slave != nil {
 		err = ioctl(slave, unix.TIOCGETD, buffer)
 	} else {
-		err = readPeerDiscipline(masterFD, buffer)
+		err = readPeerDiscipline(masterFD, child, buffer)
 	}
 
 	const nTTY = 0 // Linux UAPI N_TTY, the canonical line discipline.
@@ -35,15 +53,63 @@ func hasCanonicalDiscipline(masterFD int, slave *os.File) (bool, error) {
 	return discipline == nTTY, err
 }
 
-// Open a peer only for the duration of the query so it does not hold up EOF.
-func readPeerDiscipline(masterFD int, buffer unsafe.Pointer) error {
-	fd, err := openPeer(masterFD, unix.O_NONBLOCK)
+// Hold the peer only for the duration of the query so it does not hold up EOF.
+func readPeerDiscipline(masterFD int, child *os.Process, buffer unsafe.Pointer) error {
+	fd, err := openPeer(masterFD, unix.O_RDWR|unix.O_NOCTTY|unix.O_NONBLOCK)
+	if errors.Is(err, unix.EBUSY) && child != nil {
+		return readExclusivePeerDiscipline(masterFD, child, buffer)
+	}
+
 	if err != nil {
 		return err
 	}
+
 	defer func() { _ = unix.Close(fd) }()
 
-	return ioctlInner(uintptr(fd), unix.TIOCGETD, buffer) // #nosec G115 -- fd came from a successful peer ioctl.
+	return ioctlInner(uintptr(fd), unix.TIOCGETD, buffer) // #nosec G115 -- fd is a live peer descriptor.
+}
+
+func readExclusivePeerDiscipline(masterFD int, child *os.Process, buffer unsafe.Pointer) error {
+	// O_PATH identifies the slave in this devpts instance without opening the tty.
+	pathFD, err := openPeer(masterFD, unix.O_PATH)
+	if err != nil {
+		return unix.EBUSY
+	}
+	defer func() { _ = unix.Close(pathFD) }()
+
+	var peer unix.Stat_t
+	if err := unix.Fstat(pathFD, &peer); err != nil {
+		return unix.EBUSY
+	}
+
+	// If there is no process handle or usable descriptor, preserve the reopen error.
+	queried := false
+	_ = child.WithHandle(func(handle uintptr) {
+		// The child may have redirected any of the stdio descriptors it inherited.
+		for stdio := range 3 {
+			fd, err := unix.PidfdGetfd(int(handle), stdio, 0) // #nosec G115 -- On Linux the handle is a live pidfd.
+			if err != nil {
+				continue
+			}
+
+			var stat unix.Stat_t
+			if unix.Fstat(fd, &stat) == nil && stat.Dev == peer.Dev && stat.Ino == peer.Ino {
+				queried = ioctlInner(uintptr(fd), unix.TIOCGETD, buffer) == nil // #nosec G115 -- pidfd_getfd returned the descriptor.
+			}
+
+			_ = unix.Close(fd)
+
+			if queried {
+				return
+			}
+		}
+	})
+
+	if !queried {
+		return unix.EBUSY
+	}
+
+	return nil
 }
 
 func inputInterceptsEOF(settings *unix.Termios, eof byte) bool {

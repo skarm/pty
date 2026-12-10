@@ -27,6 +27,33 @@ func TestTerminalExitStatus(t *testing.T) {
 	}
 }
 
+func TestProcessCopyWaitReportsExitStatus(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	term := newTerminal(t)
+	process, err := term.Start(ctx, terminalFixture(t, "hold-exit"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = process.Kill(); _, _ = process.Wait() })
+	probe := newTerminalProbe(t, term)
+	if err := probe.expect(ctx, 0, []byte("PTY_READY")); err != nil {
+		t.Fatal(err)
+	}
+
+	copied := *process
+	if _, err := term.WriteContext(ctx, []byte("done\r")); err != nil {
+		t.Fatal(err)
+	}
+	for _, handle := range []*pty.Process{&copied, process} {
+		state, err := handle.Wait()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || state == nil || state.ExitCode() != 23 {
+			t.Fatalf("Wait = %v, %v; want exit 23", state, err)
+		}
+	}
+}
+
 type cancelAfterStartCheck struct {
 	context.Context
 	cancel context.CancelFunc
@@ -80,8 +107,7 @@ func TestTerminalCancellation(t *testing.T) {
 	go func() { _, err := process.Wait(); done <- err }()
 	select {
 	case err := <-done:
-		var exit *exec.ExitError
-		if !errors.As(err, &exit) {
+		if _, ok := errors.AsType[*exec.ExitError](err); !ok {
 			t.Fatalf("Wait after cancellation = %v, want *exec.ExitError", err)
 		}
 	case <-time.After(5 * time.Second):

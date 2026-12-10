@@ -36,7 +36,7 @@ func (t *unixTerminal) eofByte() (byte, error) {
 		return 0, os.ErrClosed
 	}
 
-	value, supported, err := unixpty.EOFByte(t.master, t.slave)
+	value, supported, err := unixpty.EOFByte(t.master, t.slave, t.process)
 	if err != nil {
 		return 0, err
 	}

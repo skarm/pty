@@ -18,8 +18,8 @@ var ErrUnsupported = errors.New("unsupported")
 // read concurrently and continue to EOF before closing. Some Unix systems can
 // discard unread output during terminal teardown after the child exits.
 type Terminal struct {
-	driver    terminalDriver
-	writeGate chan struct{}
+	driver terminalDriver
+	input  *terminalInput
 }
 
 // Mode controls input line processing for a terminal before Start. Disabling
@@ -72,7 +72,20 @@ func OpenWithSize(size Winsize) (*Terminal, error) {
 		return nil, err
 	}
 
-	return &Terminal{driver: driver, writeGate: make(chan struct{}, 1)}, nil
+	return newTerminal(driver), nil
+}
+
+func newTerminal(driver terminalDriver) *Terminal {
+	// Allocate the handle and its shared input state together.
+	var storage struct {
+		terminal Terminal
+		input    terminalInput
+	}
+
+	storage.input.gate = make(chan struct{}, 1)
+	storage.terminal = Terminal{driver: driver, input: &storage.input}
+
+	return &storage.terminal
 }
 
 // Start attaches one process to the terminal. It does not invoke a shell.

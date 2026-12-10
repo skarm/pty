@@ -26,9 +26,9 @@ type interruptOnlyDriver struct{ terminalDriver }
 func (interruptOnlyDriver) interrupt(context.Context) error { return os.ErrPermission }
 
 func TestInterruptBypassesWriteGate(t *testing.T) {
-	terminal := &Terminal{driver: interruptOnlyDriver{}, writeGate: make(chan struct{}, 1)}
-	terminal.writeGate <- struct{}{}
-	defer func() { <-terminal.writeGate }()
+	terminal := newTerminal(interruptOnlyDriver{})
+	terminal.input.gate <- struct{}{}
+	defer func() { <-terminal.input.gate }()
 
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()

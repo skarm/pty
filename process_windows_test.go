@@ -77,7 +77,6 @@ func TestTerminalWindowsExecutableLookup(t *testing.T) {
 
 func TestTerminalWindowsRejectsBatchTargets(t *testing.T) {
 	t.Setenv("PATHEXT", ".EXE;.BAT;.CMD")
-	term := newTerminal(t)
 	for _, tc := range []struct {
 		name   string
 		target string
@@ -88,6 +87,7 @@ func TestTerminalWindowsRejectsBatchTargets(t *testing.T) {
 		{name: "extension lookup", target: "child.cmd", lookup: "child"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			term := newTerminal(t)
 			dir := t.TempDir()
 			// Lookup only needs an existing file. Keep the fixture inert.
 			if err := os.WriteFile(filepath.Join(dir, tc.target), nil, 0o600); err != nil {

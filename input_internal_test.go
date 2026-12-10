@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -37,7 +38,7 @@ func newInputPipe(t *testing.T) (*Terminal, *fileInputDriver, *os.File) {
 	writer, reader := inputPipe(t)
 	t.Cleanup(func() { _ = writer.Close(); _ = reader.Close() })
 	driver := &fileInputDriver{input: writer, entered: make(chan struct{})}
-	return &Terminal{driver: driver, writeGate: make(chan struct{}, 1)}, driver, reader
+	return newTerminal(driver), driver, reader
 }
 
 type cancelWhenArmingDriver struct {
@@ -74,6 +75,25 @@ func TestWriteContextCanceledWhileArmingDeadline(t *testing.T) {
 	}
 }
 
+func TestWriteContextCancelsAfterCopy(t *testing.T) {
+	terminal, driver, _ := newInputPipe(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	terminal.driver = cancelWhenArmingDriver{terminalDriver: driver, cancel: cancel}
+	if n, err := terminal.WriteContext(t.Context(), nil); n != 0 || err != nil {
+		t.Fatalf("initial write = %d, %v", n, err)
+	}
+
+	copied := *terminal
+	*terminal = Terminal{}
+	if n, err := copied.WriteContext(ctx, []byte("discard")); n != 0 || !errors.Is(err, context.Canceled) {
+		t.Fatalf("write on copy = %d, %v, want 0 and context.Canceled", n, err)
+	}
+	if calls := driver.calls.Load(); calls != 1 {
+		t.Fatalf("driver writes = %d, want only the initial write", calls)
+	}
+}
+
 type cancelOnEOFDriver struct {
 	terminalDriver
 	cancel context.CancelFunc
@@ -95,7 +115,7 @@ func (d *cancelOnEOFDriver) Write(buf []byte) (int, error) {
 func TestSendEOFCancellationDuringModeCheck(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	driver := &cancelOnEOFDriver{cancel: cancel}
-	term := &Terminal{driver: driver, writeGate: make(chan struct{}, 1)}
+	term := newTerminal(driver)
 	if n, err := term.SendEOF(ctx); n != 0 || !errors.Is(err, context.Canceled) || driver.writes != 0 {
 		t.Fatalf("SendEOF = %d, %v, write calls=%d, want 0, context.Canceled, and no writes", n, err, driver.writes)
 	}
@@ -103,7 +123,7 @@ func TestSendEOFCancellationDuringModeCheck(t *testing.T) {
 
 func TestWriteContextCancelsBlockedIOWithoutClosingInput(t *testing.T) {
 	terminal, driver, reader := newInputPipe(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
 	payload := bytes.Repeat([]byte("x"), 1<<20)
 	n, err := terminal.WriteContext(ctx, payload)
@@ -117,14 +137,21 @@ func TestWriteContextCancelsBlockedIOWithoutClosingInput(t *testing.T) {
 	drained := make(chan result, 1)
 	go func() { data, err := io.ReadAll(reader); drained <- result{data, err} }()
 	const marker = "AFTER_CANCEL"
-	if n, err := terminal.WriteContext(context.Background(), []byte(marker)); n != len(marker) || err != nil {
+	followup, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	if n, err := terminal.WriteContext(followup, []byte(marker)); n != len(marker) || err != nil {
 		t.Fatalf("write after cancellation = %d, %v", n, err)
 	}
-	_ = driver.input.Close()
+	if err := driver.input.Close(); err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case got := <-drained:
-		if got.err != nil || !bytes.HasSuffix(got.data, []byte(marker)) {
-			t.Fatalf("drain after timeout: n=%d err=%v, want suffix %q", len(got.data), got.err, marker)
+		if got.err != nil || len(got.data) != n+len(marker) {
+			t.Fatalf("drain after timeout: got %d bytes, %v, want %d accepted bytes and %d marker bytes", len(got.data), got.err, n, len(marker))
+		}
+		if !bytes.Equal(got.data[:n], payload[:n]) || string(got.data[n:]) != marker {
+			t.Fatalf("drain after timeout: got suffix %q, want %d payload bytes followed by %q", got.data[n:], n, marker)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("input did not drain after cancellation")
@@ -183,46 +210,49 @@ func (d *delayedDeadlineDriver) SetWriteDeadline(deadline time.Time) error {
 }
 
 func TestWriteContextWaitsForActiveDeadlineUpdate(t *testing.T) {
-	driver := &delayedDeadlineDriver{
-		writing:  make(chan struct{}),
-		expiring: make(chan struct{}),
-		resume:   make(chan struct{}),
-	}
-	terminal := &Terminal{driver: driver, writeGate: make(chan struct{}, 1)}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	release := sync.OnceFunc(func() { close(driver.resume) })
-	defer release()
-
-	done := make(chan error, 1)
-	go func() {
-		_, err := terminal.WriteContext(ctx, []byte("x"))
-		done <- err
-	}()
-	select {
-	case <-driver.writing:
-	case <-time.After(5 * time.Second):
-		t.Fatal("write did not start")
-	}
-	cancel()
-	select {
-	case <-driver.expiring:
-	case <-time.After(5 * time.Second):
-		t.Fatal("cancellation did not update the deadline")
-	}
-
-	select {
-	case err := <-done:
-		t.Fatalf("write returned during the deadline update: %v", err)
-	case <-time.After(20 * time.Millisecond):
-	}
-	release()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("completed write: %v", err)
+	synctest.Test(t, func(t *testing.T) {
+		driver := &delayedDeadlineDriver{
+			writing:  make(chan struct{}),
+			expiring: make(chan struct{}),
+			resume:   make(chan struct{}),
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("write did not return after the deadline update")
-	}
+		terminal := newTerminal(driver)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		release := sync.OnceFunc(func() { close(driver.resume) })
+		defer release()
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := terminal.WriteContext(ctx, []byte("x"))
+			done <- err
+		}()
+		select {
+		case <-driver.writing:
+		case <-time.After(5 * time.Second):
+			t.Fatal("write did not start")
+		}
+		cancel()
+		select {
+		case <-driver.expiring:
+		case <-time.After(5 * time.Second):
+			t.Fatal("cancellation did not update the deadline")
+		}
+
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("write returned during the deadline update: %v", err)
+		default:
+		}
+		release()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("completed write: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("write did not return after the deadline update")
+		}
+	})
 }

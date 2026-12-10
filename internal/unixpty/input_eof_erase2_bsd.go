@@ -2,14 +2,10 @@
 
 package unixpty
 
-import (
-	"runtime"
-
-	"golang.org/x/sys/unix"
-)
+import "golang.org/x/sys/unix"
 
 func inputInterceptsEOF(settings *unix.Termios, eof byte) bool {
-	if eof == settings.Cc[unix.VERASE2] && (runtime.GOOS == "freebsd" || settings.Lflag&unix.EXTPROC == 0) {
+	if eof == settings.Cc[unix.VERASE2] && (isFreeBSD || settings.Lflag&unix.EXTPROC == 0) {
 		return true
 	}
 

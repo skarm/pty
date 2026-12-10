@@ -30,9 +30,12 @@ func Open() (pty, tty *os.File, err error) {
 	}
 
 	var peer int
+
 	if err := control(p, func(fd int) error {
 		var openErr error
-		peer, openErr = openPeer(fd, 0)
+
+		peer, openErr = openPeer(fd, unix.O_RDWR|unix.O_NOCTTY)
+
 		return openErr
 	}); err != nil {
 		return nil, nil, fmt.Errorf("pty: open Linux PTY peer: %w", err)
@@ -43,7 +46,8 @@ func Open() (pty, tty *os.File, err error) {
 
 // openPeer keeps slave selection in the master's devpts instance.
 func openPeer(masterFD int, flags uintptr) (int, error) {
-	flags |= unix.O_RDWR | unix.O_NOCTTY | unix.O_CLOEXEC
+	flags |= unix.O_CLOEXEC
+
 	peer, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(masterFD), unix.TIOCGPTPEER, flags) // #nosec G115 -- masterFD is a live file descriptor.
 	if errno != 0 {
 		return -1, errno

@@ -10,6 +10,20 @@ import (
 
 const testEOFDisabled = 255
 
+func TestTerminalSendEOFDarwinZeroEOF(t *testing.T) {
+	terminal := newTerminal(t)
+	_, slave := pty.NativeFiles(terminal)
+	configureInput(t, slave, func(settings *unix.Termios) {
+		settings.Lflag &^= unix.ECHO
+		settings.Lflag |= unix.ICANON
+		settings.Cc[unix.VEOF] = 0
+	})
+	if n, err := terminal.SendEOF(t.Context()); n != 1 || err != nil {
+		t.Fatalf("SendEOF with zero VEOF = %d, %v, want 1, nil", n, err)
+	}
+	expectInputEOF(t, slave)
+}
+
 func TestTerminalSendEOFDarwinExternalProcessing(t *testing.T) {
 	terminal := newTerminal(t)
 	master, slave := pty.NativeFiles(terminal)

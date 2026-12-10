@@ -21,53 +21,46 @@ import (
 )
 
 func TestTerminalSendEOFUsesCurrentMode(t *testing.T) {
-	var zeroEOFError error
-	if testEOFDisabled == 0 {
-		zeroEOFError = pty.ErrUnsupported
-	}
 	for _, test := range []struct {
 		name      string
-		canonical bool
 		value     byte
 		wantErr   error
 		configure func(*unix.Termios)
 	}{
-		{"custom EOF", true, 7, nil, nil},
-		{"zero EOF", true, 0, zeroEOFError, nil},
-		{"raw input", false, 7, pty.ErrUnsupported, nil},
-		{"disabled EOF", true, testEOFDisabled, pty.ErrUnsupported, nil},
-		{"unmapped CR", true, '\r', nil, func(settings *unix.Termios) {
+		{"custom EOF", 7, nil, nil},
+		{"disabled EOF", testEOFDisabled, pty.ErrUnsupported, nil},
+		{"unmapped CR", '\r', nil, func(settings *unix.Termios) {
 			settings.Iflag &^= unix.ICRNL | unix.IGNCR
 		}},
-		{"CR mapped to NL", true, '\r', pty.ErrUnsupported, func(settings *unix.Termios) {
+		{"CR mapped to NL", '\r', pty.ErrUnsupported, func(settings *unix.Termios) {
 			settings.Iflag &^= unix.IGNCR
 			settings.Iflag |= unix.ICRNL
 		}},
-		{"ignored CR", true, '\r', pty.ErrUnsupported, func(settings *unix.Termios) {
+		{"ignored CR", '\r', pty.ErrUnsupported, func(settings *unix.Termios) {
 			settings.Iflag |= unix.IGNCR
 		}},
-		{"NL mapped to CR", true, '\n', pty.ErrUnsupported, func(settings *unix.Termios) {
+		{"NL mapped to CR", '\n', pty.ErrUnsupported, func(settings *unix.Termios) {
 			settings.Iflag |= unix.INLCR
 		}},
-		{"stripped high bit", true, 0x84, pty.ErrUnsupported, func(settings *unix.Termios) {
+		{"stripped high bit", 0x84, pty.ErrUnsupported, func(settings *unix.Termios) {
 			settings.Iflag |= unix.ISTRIP
 		}},
-		{"flow control", true, 7, pty.ErrUnsupported, func(settings *unix.Termios) {
+		{"flow control", 7, pty.ErrUnsupported, func(settings *unix.Termios) {
 			settings.Iflag |= unix.IXON
 			settings.Cc[unix.VSTOP] = 7
 		}},
-		{"flow control disabled", true, 7, nil, func(settings *unix.Termios) {
+		{"flow control disabled", 7, nil, func(settings *unix.Termios) {
 			settings.Iflag &^= unix.IXON
 			settings.Cc[unix.VSTOP] = 7
 		}},
-		{"erase", true, 7, pty.ErrUnsupported, func(settings *unix.Termios) {
+		{"erase", 7, pty.ErrUnsupported, func(settings *unix.Termios) {
 			settings.Cc[unix.VERASE] = 7
 		}},
-		{"signal", true, 7, pty.ErrUnsupported, func(settings *unix.Termios) {
+		{"signal", 7, pty.ErrUnsupported, func(settings *unix.Termios) {
 			settings.Lflag |= unix.ISIG
 			settings.Cc[unix.VINTR] = 7
 		}},
-		{"literal next", true, 7, pty.ErrUnsupported, func(settings *unix.Termios) {
+		{"literal next", 7, pty.ErrUnsupported, func(settings *unix.Termios) {
 			settings.Lflag |= unix.IEXTEN
 			settings.Cc[unix.VLNEXT] = 7
 		}},
@@ -76,10 +69,8 @@ func TestTerminalSendEOFUsesCurrentMode(t *testing.T) {
 			terminal := newTerminal(t)
 			_, slave := pty.NativeFiles(terminal)
 			configureInput(t, slave, func(settings *unix.Termios) {
-				settings.Lflag &^= unix.ICANON | unix.ECHO
-				if test.canonical {
-					settings.Lflag |= unix.ICANON
-				}
+				settings.Lflag &^= unix.ECHO
+				settings.Lflag |= unix.ICANON
 				settings.Cc[unix.VEOF] = test.value
 				if test.configure != nil {
 					test.configure(settings)
@@ -93,6 +84,26 @@ func TestTerminalSendEOFUsesCurrentMode(t *testing.T) {
 				expectInputEOF(t, slave)
 			}
 		})
+	}
+}
+
+func TestTerminalSendEOFLeavesNoncanonicalInputUntouched(t *testing.T) {
+	terminal := newTerminal(t)
+	if err := terminal.SetMode(pty.Mode{}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := terminal.SendEOF(t.Context()); n != 0 || !errors.Is(err, pty.ErrUnsupported) {
+		t.Fatalf("SendEOF in noncanonical mode = %d, %v, want 0 and ErrUnsupported", n, err)
+	}
+
+	const marker = "M"
+	if n, err := io.WriteString(terminal, marker); n != len(marker) || err != nil {
+		t.Fatalf("write marker after SendEOF = %d, %v", n, err)
+	}
+	_, slave := pty.NativeFiles(terminal)
+	var first [1]byte
+	if n, err := readSlaveInput(slave, first[:]); n != 1 || err != nil || string(first[:]) != marker {
+		t.Fatalf("first slave input after SendEOF = %q, %d, %v, want %q", first, n, err, marker)
 	}
 }
 

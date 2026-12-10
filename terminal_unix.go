@@ -18,6 +18,7 @@ import (
 type unixTerminal struct {
 	mu            unixTerminalMutex
 	master, slave *os.File
+	process       *os.Process
 	unixSlaveRecovery
 	closed, started bool
 	closeOnce       sync.Once
@@ -72,6 +73,7 @@ func (t *unixTerminal) Start(ctx context.Context, command Command) (*Process, er
 	}
 
 	t.started = true
+	t.process = cmd.Process
 	_ = t.slave.Close()
 	t.slave = nil
 
@@ -129,6 +131,7 @@ func (t *unixTerminal) Close() error {
 		t.closed = true
 		slave := t.slave
 		t.slave = nil
+		t.process = nil
 		t.unixSlaveRecovery = unixSlaveRecovery{}
 		t.mu.Unlock()
 

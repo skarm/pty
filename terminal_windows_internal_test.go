@@ -22,7 +22,7 @@ func TestConPTYInterruptDoesNotWaitForLifecycleLock(t *testing.T) {
 	t.Cleanup(func() { _ = input.Close(); _ = windows.CloseHandle(peer) })
 	driver := &windowsTerminal{input: input}
 	driver.started.Store(true)
-	term := &Terminal{driver: driver, writeGate: make(chan struct{}, 1)}
+	term := newTerminal(driver)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
@@ -36,6 +36,15 @@ func TestConPTYInterruptDoesNotWaitForLifecycleLock(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("Interrupt waited for the lifecycle lock past its deadline")
+	}
+	// A marker lets the peer read complete even if Interrupt wrote nothing.
+	if n, err := input.Write([]byte{0}); err != nil || n != 1 {
+		t.Fatalf("write marker after Interrupt = %d, %v", n, err)
+	}
+	var value [1]byte
+	var n uint32
+	if err := windows.ReadFile(peer, value[:], &n, nil); err != nil || n != 1 || value[0] != 3 {
+		t.Fatalf("first byte after Interrupt = %d, count=%d, error=%v, want Ctrl+C", value[0], n, err)
 	}
 }
 
@@ -81,7 +90,9 @@ func TestCloseConsole(t *testing.T) {
 					}
 				})
 			}
+			terminated := false
 			terminateChild := func() error {
+				terminated = true
 				// Closing input first can fail a child that is still attaching.
 				_, err := input.Write([]byte{1})
 				return err
@@ -100,6 +111,9 @@ func TestCloseConsole(t *testing.T) {
 				}
 			case <-time.After(5 * time.Second):
 				t.Fatal("close blocked while finishing console output")
+			}
+			if !terminated {
+				t.Fatal("console closed without terminating the child")
 			}
 			if tc.flush && (writeErr != nil || int(written) != len(payload)) {
 				t.Fatalf("final flush: wrote %d of %d bytes: %v", written, len(payload), writeErr)

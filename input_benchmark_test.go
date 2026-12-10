@@ -6,6 +6,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +25,65 @@ func BenchmarkPTYWriteContext(b *testing.B) {
 }
 
 func benchmarkPTYWriteContext(b *testing.B, size int, mode string) {
+	terminal := openEchoTerminal(b)
+	ctx := context.Background()
+	switch mode {
+	case "cancel":
+		ctx = b.Context()
+	case "deadline":
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(b.Context(), time.Minute)
+		b.Cleanup(cancel)
+	}
+
+	payload := make([]byte, size)
+	b.SetBytes(int64(size))
+	b.ReportAllocs()
+	for b.Loop() {
+		if n, err := terminal.WriteContext(ctx, payload); n != size || err != nil {
+			b.Fatalf("write = %d, %v", n, err)
+		}
+	}
+}
+
+func BenchmarkPTYWriteContextConcurrent(b *testing.B) {
+	for _, shared := range []bool{true, false} {
+		b.Run(fmt.Sprintf("shared=%t", shared), func(b *testing.B) {
+			workers := runtime.GOMAXPROCS(0)
+			terminals := make([]*pty.Terminal, workers)
+			contexts := make([]context.Context, workers)
+			for i := range terminals {
+				if shared && i > 0 {
+					terminals[i] = terminals[0]
+				} else {
+					terminals[i] = openEchoTerminal(b)
+				}
+				ctx, cancel := context.WithCancel(b.Context())
+				contexts[i] = ctx
+				b.Cleanup(cancel)
+			}
+
+			payload := make([]byte, 64)
+			var next atomic.Int32
+			b.SetBytes(int64(len(payload)))
+			b.ReportAllocs()
+			b.ResetTimer()
+			b.RunParallel(func(pb *testing.PB) {
+				i := next.Add(1) - 1
+				for pb.Next() {
+					if n, err := terminals[i].WriteContext(contexts[i], payload); n != len(payload) || err != nil {
+						b.Errorf("write = %d, %v", n, err)
+						return
+					}
+				}
+			})
+		})
+	}
+}
+
+func openEchoTerminal(b *testing.B) *pty.Terminal {
+	b.Helper()
+
 	terminal, err := pty.Open()
 	if err != nil {
 		b.Fatal(err)
@@ -55,22 +116,5 @@ func benchmarkPTYWriteContext(b *testing.B, size int, mode string) {
 		close(drained)
 	}()
 
-	ctx := context.Background()
-	switch mode {
-	case "cancel":
-		ctx = b.Context()
-	case "deadline":
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(b.Context(), time.Minute)
-		b.Cleanup(cancel)
-	}
-
-	payload := make([]byte, size)
-	b.SetBytes(int64(size))
-	b.ReportAllocs()
-	for b.Loop() {
-		if n, err := terminal.WriteContext(ctx, payload); n != size || err != nil {
-			b.Fatalf("write = %d, %v", n, err)
-		}
-	}
+	return terminal
 }

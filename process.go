@@ -3,7 +3,6 @@ package pty
 import (
 	"context"
 	"os"
-	"os/exec"
 )
 
 // Command describes a process attached to a Terminal. Args excludes the program
@@ -24,9 +23,13 @@ type Command struct {
 // terminal to release its I/O resources.
 type Process struct {
 	process *os.Process
-	done    chan struct{}
-	state   *os.ProcessState
-	err     error
+	result  *processResult
+}
+
+type processResult struct {
+	done  chan struct{}
+	state *os.ProcessState
+	err   error
 }
 
 // PID returns the operating-system process identifier.
@@ -54,7 +57,7 @@ func (p *Process) Kill() error {
 // On platforms without a graceful termination signal, Stop returns
 // ErrUnsupported for both running and exited processes.
 func (p *Process) Stop(ctx context.Context) error {
-	if p == nil || p.process == nil || p.done == nil || ctx == nil {
+	if p == nil || p.process == nil || p.result == nil || ctx == nil {
 		return os.ErrInvalid
 	}
 
@@ -68,49 +71,11 @@ func (p *Process) Stop(ctx context.Context) error {
 // Wait returns the exit state and error. An unsuccessful exit returns an
 // *[exec.ExitError]. Wait does not wait for the caller to consume terminal output.
 func (p *Process) Wait() (*os.ProcessState, error) {
-	if p == nil || p.done == nil {
+	if p == nil || p.result == nil {
 		return nil, os.ErrInvalid
 	}
 
-	<-p.done
+	<-p.result.done
 
-	return p.state, p.err
-}
-
-func manageProcess(ctx context.Context, process *os.Process, wait func() (*os.ProcessState, error), closeTerminal func() error, finish func()) *Process {
-	p := &Process{process: process, done: make(chan struct{})}
-
-	var stop func() bool
-
-	if ctx.Done() != nil {
-		stop = context.AfterFunc(ctx, func() {
-			// Kill is asynchronous. Reap first so PTY teardown cannot wake the
-			// child with EOF and let it exit successfully before the signal acts.
-			// A failed kill must not prevent terminal I/O from being closed.
-			if err := process.Kill(); err == nil {
-				<-p.done
-			}
-
-			_ = closeTerminal()
-		})
-	}
-
-	go func() {
-		p.state, p.err = wait()
-		if p.err == nil && !p.state.Success() {
-			p.err = &exec.ExitError{ProcessState: p.state}
-		}
-
-		if stop != nil {
-			stop()
-		}
-		// Publish the exit result before teardown, which may wait for output to drain.
-		close(p.done)
-
-		if finish != nil {
-			finish()
-		}
-	}()
-
-	return p
+	return p.result.state, p.result.err
 }
