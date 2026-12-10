@@ -192,8 +192,11 @@ The host owns overlapped pipe endpoints opened through Go and verifies deadline
 support before Open succeeds; failure to register with the runtime poller is
 returned as an error.
 
-On Linux, Open requires the `TIOCGPTPEER` ioctl, introduced in Linux 4.13, to open
-the slave directly from its master. Open returns an error if the ioctl is unavailable.
+On Linux, Open uses `TIOCGPTPEER` when available. Without it, Open verifies the
+slave against the master's `devpts` instance and PTY number. If the original
+`ptmx` node lives outside `devpts`, the fallback verifies its path and allocates
+a fresh pair through the `ptmx` node inside the corresponding `devpts` mount.
+That node must be openable by the caller.
 
 On Darwin, Open requires a pollable master and fails if Go's poller cannot
 register it. Close can interrupt an outstanding read even while the child holds
