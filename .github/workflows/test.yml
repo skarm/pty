@@ -84,6 +84,10 @@ jobs:
           go env GOOS GOARCH CGO_ENABLED GOTOOLCHAIN
       - name: Vet
         run: go vet ./...
+      - name: Enable the Linux devpts fallback fixture
+        if: runner.os == 'Linux'
+        # A standalone /dev/ptmx can work even when its devpts ptmx is mode 000.
+        run: sudo chmod a+rw /dev/pts/ptmx
       - name: Test
         run: go test -v -count=1 -timeout=60s ./...
       - name: Repeat short tests
