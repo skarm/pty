@@ -98,13 +98,30 @@ func TestTerminalSendEOFUsesCurrentMode(t *testing.T) {
 
 func expectInputEOF(t *testing.T, slave *os.File) {
 	t.Helper()
-	if err := slave.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
-		t.Fatal(err)
-	}
 	var buffer [1]byte
-	if n, err := slave.Read(buffer[:]); n != 0 || !errors.Is(err, io.EOF) {
+	if n, err := readSlaveInput(slave, buffer[:]); n != 0 || !errors.Is(err, io.EOF) {
 		t.Fatalf("configured EOF was not delivered to slave: %d, %v", n, err)
 	}
+}
+
+func readSlaveInput(slave *os.File, buffer []byte) (int, error) {
+	// The Linux slave is opened in blocking mode for child stdio.
+	fds := []unix.PollFd{{Fd: int32(slave.Fd()), Events: unix.POLLIN}}
+	deadline := time.Now().Add(time.Second)
+	for remaining := time.Until(deadline); remaining > 0; remaining = time.Until(deadline) {
+		n, err := unix.Poll(fds, int(remaining.Milliseconds())+1)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		if n > 0 {
+			return slave.Read(buffer)
+		}
+		break
+	}
+	return 0, os.ErrDeadlineExceeded
 }
 
 func TestTerminalSendEOFDeliversPendingLine(t *testing.T) {
@@ -113,9 +130,6 @@ func TestTerminalSendEOFDeliversPendingLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, slave := pty.NativeFiles(terminal)
-	if err := slave.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := terminal.WriteContext(context.Background(), []byte("pending")); err != nil {
 		t.Fatal(err)
 	}
@@ -123,14 +137,14 @@ func TestTerminalSendEOFDeliversPendingLine(t *testing.T) {
 		t.Fatalf("SendEOF = %d, %v", n, err)
 	}
 	var buffer [32]byte
-	n, err := slave.Read(buffer[:])
+	n, err := readSlaveInput(slave, buffer[:])
 	if err != nil || !bytes.Equal(buffer[:n], []byte("pending")) {
 		t.Fatalf("pending line = %q, %v", buffer[:n], err)
 	}
 	if n, err := terminal.SendEOF(context.Background()); n != 1 || err != nil {
 		t.Fatalf("second SendEOF = %d, %v", n, err)
 	}
-	if n, err := slave.Read(buffer[:]); n != 0 || !errors.Is(err, io.EOF) {
+	if n, err := readSlaveInput(slave, buffer[:]); n != 0 || !errors.Is(err, io.EOF) {
 		t.Fatalf("empty line EOF = %d, %v", n, err)
 	}
 }

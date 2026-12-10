@@ -47,7 +47,7 @@ func EOFByte(master, slave *os.File) (byte, bool, error) {
 	)
 
 	err := control(master, func(fd int) error {
-		canonical, err := hasCanonicalDiscipline(master, fd, slave)
+		canonical, err := hasCanonicalDiscipline(fd, slave)
 		if err != nil || !canonical {
 			return err
 		}

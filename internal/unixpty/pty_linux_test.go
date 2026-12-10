@@ -8,34 +8,31 @@ package unixpty_test
 
 import (
 	"fmt"
-	"os"
+	"path/filepath"
 	"runtime"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
-	"unsafe"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/skarm/pty/internal/unixpty"
 )
 
-// TestOpenUnderGCStackShrink checks that ioctl writes reach live stack storage.
-// The ioctl argument must remain a typed pointer until syscall.Syscall's argument
-// list. Converting it to uintptr earlier lets GC stack shrinking move the buffer
-// before the kernel writes to it. A lost TIOCGPTN result leaves index zero and can
-// pair the master with another terminal's slave.
-//
-// Deep recursion makes worker stacks eligible for shrinking. Concurrent GC
-// exercises the conversion window; an independent ioctl and fstat check that
-// each master is paired with its own slave.
+func TestOpenBindsSlaveToMaster(t *testing.T) {
+	if err := checkOpen(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestOpenUnderGCStackShrink checks that Open unlocks the slave and returns the
+// paired descriptor even while the runtime shrinks worker stacks.
 func TestOpenUnderGCStackShrink(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping GC stress in short mode.")
 	}
-	reservePTYBeforeStress(t)
-
 	var stop atomic.Bool
 	var gcs sync.WaitGroup
 	gcs.Add(1)
@@ -82,20 +79,6 @@ func TestOpenUnderGCStackShrink(t *testing.T) {
 	t.Logf("%d Open calls under GC pressure", iterations.Load())
 }
 
-// reservePTYBeforeStress keeps the first PTY open. In a fresh devpts mount
-// this occupies index zero, so a dropped TIOCGPTN result cannot match by chance.
-func reservePTYBeforeStress(t *testing.T) {
-	t.Helper()
-	master, slave, err := unixpty.Open()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = slave.Close()
-		_ = master.Close()
-	})
-}
-
 // checkOpen compares Open's slave with an independent kernel query.
 func checkOpen() error {
 	p, tty, err := unixpty.Open()
@@ -107,30 +90,28 @@ func checkOpen() error {
 		_ = p.Close()
 	}()
 
-	ref, err := refPtsIndex(p)
-	if err != nil {
-		return fmt.Errorf("read reference TIOCGPTN: %w", err)
+	// Slave metadata is a descriptor label and does not assume a devpts path.
+	if filepath.IsAbs(tty.Name()) {
+		return fmt.Errorf("slave uses a filesystem path as its label: %q", tty.Name())
 	}
-	var st syscall.Stat_t
-	if err := syscall.Fstat(int(tty.Fd()), &st); err != nil {
-		return fmt.Errorf("fstat slave: %w", err)
+	const flags = unix.O_RDWR | unix.O_NOCTTY | unix.O_CLOEXEC
+	ref, _, errno := unix.Syscall(unix.SYS_IOCTL, p.Fd(), unix.TIOCGPTPEER, flags)
+	if errno != 0 {
+		return fmt.Errorf("open reference PTY peer: %w", errno)
 	}
-	slave := int(uint32(st.Rdev&0xff) | uint32((uint64(st.Rdev)&0x00000ffffff00000)>>12)) //nolint:unconvert // Rdev width varies by arch.
-	want := "/dev/pts/" + strconv.Itoa(ref)
-	if tty.Name() != want || slave != ref {
-		return fmt.Errorf("master index %d, tty named %s, slave is /dev/pts/%d", ref, tty.Name(), slave)
+	defer func() { _ = unix.Close(int(ref)) }()
+
+	var slave, peer syscall.Stat_t
+	if err := syscall.Fstat(int(tty.Fd()), &slave); err != nil {
+		return fmt.Errorf("stat returned slave: %w", err)
+	}
+	if err := syscall.Fstat(int(ref), &peer); err != nil {
+		return fmt.Errorf("stat reference peer: %w", err)
+	}
+	if slave.Dev != peer.Dev || slave.Ino != peer.Ino || slave.Rdev != peer.Rdev {
+		return fmt.Errorf("slave device/inode %d/%d does not match peer %d/%d", slave.Dev, slave.Ino, peer.Dev, peer.Ino)
 	}
 	return nil
-}
-
-// refPtsIndex reads TIOCGPTN with the conversion in the Syscall argument list.
-func refPtsIndex(master *os.File) (int, error) {
-	var n uint32
-	_, _, e := syscall.Syscall(syscall.SYS_IOCTL, master.Fd(), syscall.TIOCGPTN, uintptr(unsafe.Pointer(&n)))
-	if e != 0 {
-		return 0, e
-	}
-	return int(n), nil
 }
 
 // atDepth calls fn with about depth extra frames on the stack.

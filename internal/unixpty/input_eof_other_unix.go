@@ -4,4 +4,4 @@ package unixpty
 
 import "os"
 
-func hasCanonicalDiscipline(*os.File, int, *os.File) (bool, error) { return true, nil }
+func hasCanonicalDiscipline(int, *os.File) (bool, error) { return true, nil }

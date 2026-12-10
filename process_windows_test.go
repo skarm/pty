@@ -75,6 +75,37 @@ func TestTerminalWindowsExecutableLookup(t *testing.T) {
 	}
 }
 
+func TestTerminalWindowsRejectsBatchTargets(t *testing.T) {
+	t.Setenv("PATHEXT", ".EXE;.BAT;.CMD")
+	term := newTerminal(t)
+	for _, tc := range []struct {
+		name   string
+		target string
+		lookup string
+	}{
+		{name: "explicit batch", target: "child.bat", lookup: "child.bat"},
+		{name: "mixed case", target: "child.CmD", lookup: "child.CmD"},
+		{name: "extension lookup", target: "child.cmd", lookup: "child"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			// Lookup only needs an existing file. Keep the fixture inert.
+			if err := os.WriteFile(filepath.Join(dir, tc.target), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			process, err := term.Start(t.Context(), pty.Command{Path: filepath.Join(dir, tc.lookup)})
+			if process != nil {
+				_ = process.Kill()
+				_, _ = process.Wait()
+				t.Fatal("Start launched a batch target")
+			}
+			if !errors.Is(err, pty.ErrUnsupported) {
+				t.Fatalf("Start returned %v, want ErrUnsupported", err)
+			}
+		})
+	}
+}
+
 // TestTerminalWindowsRedirectedParent keeps child I/O inside its ConPTY when
 // the hosting process has pipe-backed standard handles, as in services and CI.
 func TestTerminalWindowsRedirectedParent(t *testing.T) {

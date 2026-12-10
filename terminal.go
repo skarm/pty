@@ -76,6 +76,7 @@ func OpenWithSize(size Winsize) (*Terminal, error) {
 }
 
 // Start attaches one process to the terminal. It does not invoke a shell.
+// On Windows, batch files return [ErrUnsupported].
 // A failed Start may be retried; each terminal permits one successful Start.
 // Keep ctx alive until the process exits. Close the terminal to abort output I/O.
 func (t *Terminal) Start(ctx context.Context, command Command) (*Process, error) {

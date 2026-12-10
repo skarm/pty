@@ -43,6 +43,13 @@ func startConsoleProcess(ctx context.Context, console windows.Handle, command Co
 		return nil, err
 	}
 
+	// CreateProcess can dispatch batch files through cmd.exe, which uses
+	// different argument parsing from ComposeCommandLine.
+	switch strings.ToLower(filepath.Ext(strings.TrimRight(path, " ."))) {
+	case ".bat", ".cmd":
+		return nil, fmt.Errorf("pty: Windows batch targets require an explicit command interpreter: %w", ErrUnsupported)
+	}
+
 	application, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err

@@ -47,8 +47,10 @@ terminal, err := pty.Open()
 name. Arguments are passed directly; use an explicit shell command when shell
 syntax is needed. A nil `Env` inherits the parent environment; a non-nil slice
 replaces it. Windows preserves required `SYSTEMROOT`. Use absolute paths for
-Windows drive-relative executable names. Environment entries containing NUL
-are rejected; Windows also rejects malformed name=value entries.
+Windows drive-relative executable names. Windows rejects `.bat` and `.cmd`
+targets with `ErrUnsupported`. To run a batch script, select the command
+interpreter explicitly and follow its quoting rules. Environment entries
+containing NUL are rejected. Windows also rejects malformed name=value entries.
 
 `Process` provides `PID() int`, `Kill() error`, `Stop(ctx) error` and
 `Wait() (*os.ProcessState, error)`. Wait is safe to call repeatedly or
@@ -184,6 +186,9 @@ terminal escape sequences.
 The host owns overlapped pipe endpoints opened through Go and verifies deadline
 support before Open succeeds; failure to register with the runtime poller is
 returned as an error.
+
+On Linux, Open requires the `TIOCGPTPEER` ioctl, introduced in Linux 4.13, to open
+the slave directly from its master. Open returns an error if the ioctl is unavailable.
 
 On Darwin, Open requires a pollable master and fails if Go's poller cannot
 register it. Close can interrupt an outstanding read even while the child holds
