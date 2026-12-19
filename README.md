@@ -63,6 +63,42 @@ leaves the terminal open. The operating system can signal other processes when
 the child's terminal session ends. Windows returns ErrUnsupported for Stop
 because ConPTY has no equivalent portable graceful signal.
 
+## Existing terminals
+
+Use an open `*os.File` directly. These functions never close the file or
+start a process. For example, to run an interactive operation in raw mode
+and report any error restoring the original settings:
+
+```go
+func withRawInput(run func() error) (err error) {
+    state, err := pty.MakeRaw(os.Stdin)
+    if err != nil {
+        return err
+    }
+    defer func() {
+        err = errors.Join(err, pty.Restore(os.Stdin, state))
+    }()
+    return run()
+}
+```
+
+- `IsTerminal(file)` checks whether a file refers to a terminal.
+- `GetSize(file)` returns a `Winsize`. Use stdout for the visible console
+  window on Windows. `SetSize(file, size)` changes dimensions on Unix only.
+- `GetMode(file)` and `SetMode(file, mode)` control echo and canonical input.
+  Turning both off still leaves signal handling and byte conversions unchanged.
+- `ReadPassword(file)` reads one line without echo and restores the previous
+  settings. It returns the bytes without the line ending. The caller prints
+  the prompt and any trailing newline. Use `pty.ReadPassword(os.Stdin)` for
+  interactive password input.
+- `GetState(file)` saves settings without changing them. `MakeRaw(file)`
+  also disables line processing, echo and signal handling for control keys.
+  Use `Restore(file, state)` on the same terminal. Sizes are never restored.
+
+On Windows, use console input for mode and state operations. Echo requires
+canonical input. Raw mode enables virtual terminal input. Coordinate changes
+across files referring to the same terminal and restore in reverse order.
+
 ## Example
 
 This program runs a command that finishes without interactive input and copies

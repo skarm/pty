@@ -117,3 +117,11 @@ func (p *terminalProbe) expect(ctx context.Context, after int, pattern []byte) e
 		}
 	}
 }
+
+func (p *terminalProbe) output() string {
+	p.mu.Lock()
+	v := string(p.data)
+	p.mu.Unlock()
+
+	return v
+}

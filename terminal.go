@@ -22,7 +22,7 @@ type Terminal struct {
 	input  *terminalInput
 }
 
-// Mode controls input line processing for a terminal before Start. Disabling
+// Mode controls input line processing for SetMode and Terminal.SetMode. Disabling
 // Canonical makes input available one byte at a time; Echo controls local echo.
 type Mode struct{ Echo, Canonical bool }
 

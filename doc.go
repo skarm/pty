@@ -4,6 +4,14 @@
 // io.ReadWriteCloser and owns its input, output and dimensions; a [Process]
 // owns the child process. Use [OpenWithSize] to select a different initial size.
 //
+// # Existing terminals
+//
+// Use [IsTerminal], [GetSize] and [SetSize] with an existing *os.File.
+// [GetMode] and [SetMode] control echo and canonical input. [MakeRaw]
+// returns the previous settings for [Restore]. Use [GetState] to save
+// settings without changing them. [ReadPassword] reads a line without echo.
+// The caller retains ownership of the file.
+//
 // # Starting a process
 //
 // Call [Terminal.Start] with a context and a [Command]. Each terminal permits

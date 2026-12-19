@@ -15,14 +15,6 @@ import (
 	"github.com/skarm/pty"
 )
 
-func (p *terminalProbe) output() string {
-	p.mu.Lock()
-	v := string(p.data)
-	p.mu.Unlock()
-
-	return v
-}
-
 func TestChildStdioHelper(t *testing.T) {
 	mode := fixtureMode("PTY_STDIO_HELPER")
 	switch mode {

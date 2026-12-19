@@ -9,6 +9,7 @@ import (
 )
 
 const inputTermiosGet = unix.TCGETS
+const inputTermiosSet = unix.TCSETS
 
 // POSIX terminal disabled-character value from the platform unistd.h.
 const inputEOFDisabled = 0
