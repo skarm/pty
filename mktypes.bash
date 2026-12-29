@@ -21,7 +21,9 @@ mkdir "$godefsDir/obj"
 generate() {
 	{
 		printf '//go:build %s\n\n' "$3"
-		go tool cgo -objdir "$godefsDir/obj" -godefs "$1"
+		# Keep the random build directory out of the generated command comment.
+		go tool cgo -objdir "$godefsDir/obj" -godefs "$1" |
+			sed 's|^// cgo -objdir [^ ]*/obj -godefs |// cgo -godefs |'
 	} | gofmt > "$godefsDir/$2"
 }
 

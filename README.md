@@ -234,9 +234,9 @@ slave against the master's `devpts` instance and PTY number. If the original
 a fresh pair through the `ptmx` node inside the corresponding `devpts` mount.
 That node must be openable by the caller.
 
-On Darwin, Open requires a pollable master and fails if Go's poller cannot
-register it. Close can interrupt an outstanding read even while the child holds
-the slave open.
+On Linux and Darwin, Open requires a pollable master and fails if Go's poller
+cannot register it. Close can interrupt an outstanding read even while the child
+holds the slave open.
 
 Plan 9 and AIX return `ErrUnsupported`.
 

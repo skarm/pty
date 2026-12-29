@@ -79,6 +79,10 @@ func openDevptsPair(path string) (pty, tty *os.File, err error) {
 		}
 	}()
 
+	if err := requirePollableMaster(master); err != nil {
+		return nil, nil, err
+	}
+
 	if err := unlockpt(master); err != nil {
 		return nil, nil, err
 	}

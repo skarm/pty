@@ -10,6 +10,8 @@ import (
 
 // ReadPassword reads one line from a terminal without echoing it and returns
 // the bytes without the line ending. It writes no prompt or trailing newline.
+// Input ends at LF on Unix (Enter maps to LF) or CR on Windows. Alternate
+// Unix line delimiters do not end the password.
 // The caller must keep file open and avoid concurrent reads and mode changes.
 // ReadPassword restores the previous settings before returning and reports
 // any failure to restore them. On Windows use a console input handle.

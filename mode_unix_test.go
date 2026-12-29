@@ -88,6 +88,9 @@ func TestTerminalSetModePreservesOtherSettings(t *testing.T) {
 			if err := term.SetMode(tc.mode); err != nil {
 				t.Fatalf("SetMode(%+v): %v", tc.mode, err)
 			}
+			if got, err := pty.GetMode(slave); err != nil || got != tc.mode {
+				t.Errorf("GetMode = %+v, %v, want %+v", got, err, tc.mode)
+			}
 			got := readTerminalSettings(t, slave)
 			mode := pty.Mode{Echo: got.Lflag&unix.ECHO != 0, Canonical: got.Lflag&unix.ICANON != 0}
 			if mode != tc.mode {

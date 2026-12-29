@@ -38,9 +38,11 @@ func startConsoleProcess(ctx context.Context, console windows.Handle, command Co
 		return nil, err
 	}
 
-	path, err = exec.LookPath(path)
-	if err != nil {
-		return nil, err
+	if !hasExecutableExtension(path) {
+		path, err = exec.LookPath(path)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// CreateProcess can dispatch batch files through cmd.exe, which uses
@@ -262,4 +264,26 @@ func attachConsole(attributes *windows.ProcThreadAttributeListContainer, console
 	}
 
 	return nil
+}
+
+// Like os/exec's lookExtensions, treat a recognized extension as final.
+// LookPath alone may append another extension when the named file is missing.
+func hasExecutableExtension(path string) bool {
+	ext := filepath.Ext(path)
+	if ext == "" {
+		return false
+	}
+
+	extensions := os.Getenv("PATHEXT")
+	if extensions == "" {
+		extensions = ".COM;.EXE;.BAT;.CMD"
+	}
+
+	for candidate := range strings.SplitSeq(extensions, ";") {
+		if candidate != "" && strings.EqualFold(ext, "."+strings.TrimPrefix(candidate, ".")) {
+			return true
+		}
+	}
+
+	return false
 }

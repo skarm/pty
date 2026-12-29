@@ -102,7 +102,11 @@ func (t *Terminal) withWriteContext(ctx context.Context, buf []byte, operation f
 }
 
 func (t *Terminal) writeWithDeadline(ctx context.Context, buf []byte, operation func([]byte) (int, error)) (int, error) {
-	deadline, _ := ctx.Deadline()
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Time{}
+	}
+
 	if err := t.driver.SetWriteDeadline(deadline); err != nil {
 		return 0, err
 	}

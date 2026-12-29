@@ -4,11 +4,9 @@ package unixpty
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"sync"
 	"syscall"
-	"time"
 	"unsafe"
 )
 
@@ -80,16 +78,6 @@ func Open() (pty, tty *os.File, err error) {
 	}
 
 	return p, t, nil
-}
-
-// os.OpenFile may silently fall back to blocking I/O if poll registration fails.
-// An empty deadline checks poll support without imposing an I/O timeout.
-func requirePollableMaster(master *os.File) error {
-	if err := master.SetDeadline(time.Time{}); err != nil {
-		return fmt.Errorf("pty: Darwin master is not pollable: %w", err)
-	}
-
-	return nil
 }
 
 func ptsname(f *os.File) (string, error) {

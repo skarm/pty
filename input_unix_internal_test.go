@@ -133,3 +133,14 @@ func TestUnixWriteContextPartialDeadline(t *testing.T) {
 		t.Fatalf("unexpected trailing data (%d bytes), error = %v", len(tail), err)
 	}
 }
+
+func TestUnixWriteContextReadOnlyPipe(t *testing.T) {
+	writer, reader := inputPipe(t)
+	t.Cleanup(func() { _ = writer.Close(); _ = reader.Close() })
+	term := newTerminal(&unixTerminal{master: reader})
+	n, err := term.WriteContext(t.Context(), []byte("x"))
+	var pathErr *os.PathError
+	if n != 0 || !errors.As(err, &pathErr) || pathErr.Op != "write" || pathErr.Path != reader.Name() {
+		t.Fatalf("write to read-only pipe = %d, %v", n, err)
+	}
+}

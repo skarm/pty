@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ func TestReadPassword(t *testing.T) {
 		err               error
 	}{
 		{"text", "пароль 42\r", "пароль 42", nil},
+		{"two lines", "first\nsecond\n", "first", nil},
 		{"empty", "\n", "", nil},
 		{"erase", "ab\bcd\n", "acd", nil},
 		{"erase UTF-8", "я\bX\n", "X", nil},
@@ -38,11 +40,18 @@ func TestReadPassword(t *testing.T) {
 			})
 			before := readTerminalSettings(t, slave)
 			done := make(chan struct{})
+			_, wantRemaining, _ := strings.Cut(tc.input, "\n")
+			var remaining string
 			var password []byte
 			var readErr error
 			go func() {
 				defer close(done)
 				password, readErr = pty.ReadPassword(slave)
+				if readErr == nil && wantRemaining != "" {
+					buf := make([]byte, len(wantRemaining))
+					_, readErr = io.ReadFull(slave, buf)
+					remaining = string(buf)
+				}
 			}()
 			for readTerminalSettings(t, slave).Lflag&unix.ECHO != 0 {
 				select {
@@ -63,6 +72,9 @@ func TestReadPassword(t *testing.T) {
 			}
 			if string(password) != tc.want || !errors.Is(readErr, tc.err) {
 				t.Fatalf("unexpected password or error: %v", readErr)
+			}
+			if remaining != wantRemaining {
+				t.Fatalf("remaining input = %q, want %q", remaining, wantRemaining)
 			}
 			if after := readTerminalSettings(t, slave); after != before {
 				t.Error("terminal settings changed")

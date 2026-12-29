@@ -26,6 +26,10 @@ func Open() (pty, tty *os.File, err error) {
 		}
 	}()
 
+	if err := requirePollableMaster(p); err != nil {
+		return nil, nil, err
+	}
+
 	if err := unlockpt(p); err != nil {
 		return nil, nil, err
 	}

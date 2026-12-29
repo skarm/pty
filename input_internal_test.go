@@ -299,3 +299,15 @@ func TestWriteContextAfterShortWrite(t *testing.T) {
 		})
 	}
 }
+
+type noDeadlineContext struct{ context.Context }
+
+func (noDeadlineContext) Deadline() (time.Time, bool) { return time.Unix(1, 0), false }
+
+func TestWriteContextIgnoresUnsetDeadline(t *testing.T) {
+	terminal, _, _ := newInputPipe(t)
+	ctx := noDeadlineContext{t.Context()}
+	if n, err := terminal.WriteContext(ctx, []byte("x")); n != 1 || err != nil {
+		t.Fatalf("write without deadline = %d, %v", n, err)
+	}
+}

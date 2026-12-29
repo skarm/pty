@@ -192,3 +192,20 @@ func BenchmarkStartWaitContexts(b *testing.B) {
 		})
 	}
 }
+
+func TestInvalidProcess(t *testing.T) {
+	for _, p := range []*pty.Process{nil, {}} {
+		if pid := p.PID(); pid != 0 {
+			t.Errorf("PID = %d", pid)
+		}
+		if err := p.Kill(); !errors.Is(err, os.ErrInvalid) {
+			t.Errorf("Kill = %v", err)
+		}
+		if err := p.Stop(t.Context()); !errors.Is(err, os.ErrInvalid) {
+			t.Errorf("Stop = %v", err)
+		}
+		if state, err := p.Wait(); state != nil || !errors.Is(err, os.ErrInvalid) {
+			t.Errorf("Wait = %v, %v", state, err)
+		}
+	}
+}

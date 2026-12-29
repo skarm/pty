@@ -122,3 +122,20 @@ func TestTerminalWindowsRedirectedParent(t *testing.T) {
 		t.Fatalf("round trip from redirected parent: %v\n%s", err, output)
 	}
 }
+
+func TestTerminalWindowsExplicitExtension(t *testing.T) {
+	t.Setenv("PATHEXT", ".EXE;.CMD")
+	path := filepath.Join(t.TempDir(), "missing.ExE")
+	if err := os.WriteFile(path+".cmd", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	process, err := newTerminal(t).Start(t.Context(), pty.Command{Path: path})
+	if process != nil {
+		_ = process.Kill()
+		_, _ = process.Wait()
+		t.Fatal("unexpected process")
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing explicit executable = %v, want file not found", err)
+	}
+}
