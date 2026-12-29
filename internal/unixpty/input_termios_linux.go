@@ -16,18 +16,17 @@ const (
 // POSIX terminal disabled-character value from the platform unistd.h.
 const inputEOFDisabled = 0
 
-func readInputTermios(master, slave *os.File, child *os.Process) (*unix.Termios, error) {
-	var settings *unix.Termios
+func readInputTermios(master, slave *os.File, child *os.Process) (unix.Termios, error) {
+	var settings unix.Termios
 
 	err := control(master, func(fd int) error {
+		// A zero result leaves ICANON clear for unsupported disciplines.
 		canonical, err := hasCanonicalDiscipline(fd, slave, child)
 		if err != nil || !canonical {
 			return err
 		}
 
-		settings, err = unix.IoctlGetTermios(fd, inputTermiosGet)
-
-		return err
+		return readInputSettings(fd, &settings)
 	})
 
 	return settings, err

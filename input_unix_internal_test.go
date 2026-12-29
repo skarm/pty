@@ -95,3 +95,41 @@ func TestWriteContextReportsAcceptedBytesOnCancellation(t *testing.T) {
 		t.Fatal("input did not drain after cancellation")
 	}
 }
+
+// Exercise the actual Unix driver with a bounded nonblocking pipe. The first
+// write can accept only a prefix, and no reader frees space until cancellation.
+func TestUnixWriteContextPartialDeadline(t *testing.T) {
+	writer, reader := inputPipe(t)
+	t.Cleanup(func() { _ = writer.Close(); _ = reader.Close() })
+	term := newTerminal(&unixTerminal{master: writer})
+	payload := bytes.Repeat([]byte("0123456789abcdef"), 1<<16)
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	n, err := term.WriteContext(ctx, payload)
+	if n <= 0 || n >= len(payload) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("blocked write = %d, %v, want a partial write and DeadlineExceeded", n, err)
+	}
+
+	// A wrong byte count must fail the test instead of leaving ReadFull
+	// waiting for bytes that the writer never sent.
+	if err := reader.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, n)
+	if _, err := io.ReadFull(reader, got); err != nil || !bytes.Equal(got, payload[:n]) {
+		t.Fatalf("accepted prefix differs, read error = %v", err)
+	}
+	// A cancelable context would reset the deadline before the next write,
+	// hiding a stale deadline left by the timed-out operation.
+	const marker = "after"
+	if k, err := term.Write([]byte(marker)); k != len(marker) || err != nil {
+		t.Fatalf("follow-up = %d, %v", k, err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	tail, err := io.ReadAll(reader)
+	if err != nil || string(tail) != marker {
+		t.Fatalf("unexpected trailing data (%d bytes), error = %v", len(tail), err)
+	}
+}

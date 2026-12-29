@@ -13,6 +13,7 @@ type terminalInput struct {
 	gate           chan struct{}
 	deadlineUpdate sync.WaitGroup
 	expireDeadline func()
+	eof            [1]byte // Protected by gate, shared by copies of a Terminal.
 }
 
 // WriteContext sends input, returning the number of bytes accepted by the
@@ -23,7 +24,7 @@ type terminalInput struct {
 // reads remain independent.
 // A completed write may succeed concurrently with context cancellation.
 func (t *Terminal) WriteContext(ctx context.Context, buf []byte) (int, error) {
-	return t.withWriteContext(ctx, func() (int, error) { return t.driver.Write(buf) })
+	return t.withWriteContext(ctx, buf, func(p []byte) (int, error) { return t.driver.Write(p) })
 }
 
 // Interrupt requests a foreground application interrupt. Unix sends SIGINT to
@@ -33,7 +34,7 @@ func (t *Terminal) WriteContext(ctx context.Context, buf []byte) (int, error) {
 // also stops waiting for or writing input. Success does not guarantee exit.
 func (t *Terminal) Interrupt(ctx context.Context) error {
 	if runtime.GOOS == "windows" {
-		_, err := t.withWriteContext(ctx, func() (int, error) { return 0, t.driver.interrupt(ctx) })
+		_, err := t.withWriteContext(ctx, nil, func([]byte) (int, error) { return 0, t.driver.interrupt(ctx) })
 		return err
 	}
 
@@ -57,7 +58,7 @@ func (t *Terminal) Interrupt(ctx context.Context) error {
 // character. SendEOF assumes the platform's usual line discipline. Neither
 // stream is closed.
 func (t *Terminal) SendEOF(ctx context.Context) (int, error) {
-	return t.withWriteContext(ctx, func() (int, error) {
+	return t.withWriteContext(ctx, nil, func([]byte) (int, error) {
 		value, err := t.driver.eofByte()
 		if err != nil {
 			return 0, err
@@ -67,11 +68,13 @@ func (t *Terminal) SendEOF(ctx context.Context) (int, error) {
 			return 0, err
 		}
 
-		return t.driver.Write([]byte{value})
+		t.input.eof[0] = value
+
+		return t.driver.Write(t.input.eof[:])
 	})
 }
 
-func (t *Terminal) withWriteContext(ctx context.Context, operation func() (int, error)) (int, error) {
+func (t *Terminal) withWriteContext(ctx context.Context, buf []byte, operation func([]byte) (int, error)) (int, error) {
 	if t == nil || t.driver == nil || ctx == nil {
 		return 0, os.ErrInvalid
 	}
@@ -92,16 +95,50 @@ func (t *Terminal) withWriteContext(ctx context.Context, operation func() (int, 
 	}
 
 	if ctx.Done() == nil {
-		return operation()
+		return operation(buf)
 	}
 
-	return t.writeWithDeadline(ctx, operation)
+	return t.writeWithDeadline(ctx, buf, operation)
 }
 
-func (t *Terminal) writeWithDeadline(ctx context.Context, operation func() (int, error)) (int, error) {
+func (t *Terminal) writeWithDeadline(ctx context.Context, buf []byte, operation func([]byte) (int, error)) (int, error) {
 	deadline, _ := ctx.Deadline()
 	if err := t.driver.SetWriteDeadline(deadline); err != nil {
 		return 0, err
+	}
+
+	n, err := t.writeCancelable(ctx, buf, operation)
+	resetErr := t.driver.SetWriteDeadline(time.Time{})
+
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			err = ctxErr
+		} else if !deadline.IsZero() && !time.Now().Before(deadline) {
+			// The I/O deadline may fire before the context timer publishes Err.
+			err = context.DeadlineExceeded
+		}
+	}
+
+	return n, errors.Join(err, resetErr)
+}
+
+// A single nonblocking write often completes interactive input. Register a
+// cancellation callback only if the operation may have to wait for space.
+func (t *Terminal) writeCancelable(ctx context.Context, buf []byte, operation func([]byte) (int, error)) (int, error) {
+	var accepted int
+
+	if driver, ok := t.driver.(interface{ tryWrite([]byte) (int, error) }); ok && len(buf) > 0 {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+
+		n, err := driver.tryWrite(buf)
+		if err != nil || n == len(buf) {
+			return n, err
+		}
+
+		accepted = n
+		buf = buf[n:]
 	}
 
 	// The write gate lets operations reuse the callback and its completion state.
@@ -123,7 +160,7 @@ func (t *Terminal) writeWithDeadline(ctx context.Context, operation func() (int,
 
 	err := ctx.Err()
 	if err == nil {
-		n, err = operation()
+		n, err = operation(buf)
 	}
 
 	if stop() {
@@ -133,16 +170,5 @@ func (t *Terminal) writeWithDeadline(ctx context.Context, operation func() (int,
 		input.deadlineUpdate.Wait()
 	}
 
-	resetErr := t.driver.SetWriteDeadline(time.Time{})
-
-	if errors.Is(err, os.ErrDeadlineExceeded) {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			err = ctxErr
-		} else if !deadline.IsZero() && !time.Now().Before(deadline) {
-			// The I/O deadline may fire before the context timer publishes Err.
-			err = context.DeadlineExceeded
-		}
-	}
-
-	return n, errors.Join(err, resetErr)
+	return accepted + n, err
 }

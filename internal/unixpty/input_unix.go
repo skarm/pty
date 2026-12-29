@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
@@ -14,7 +15,7 @@ import (
 // A nil slave means the caller has released its descriptor after starting a child.
 func EOFByte(master, slave *os.File, child *os.Process) (byte, bool, error) {
 	settings, err := readInputTermios(master, slave, child)
-	if err != nil || settings == nil {
+	if err != nil {
 		return 0, false, err
 	}
 
@@ -25,7 +26,7 @@ func EOFByte(master, slave *os.File, child *os.Process) (byte, bool, error) {
 
 	const highBit = 0x80
 
-	if (settings.Iflag&unix.ISTRIP != 0 && eof&highBit != 0) || inputInterceptsEOF(settings, eof) {
+	if (settings.Iflag&unix.ISTRIP != 0 && eof&highBit != 0) || inputInterceptsEOF(&settings, eof) {
 		return 0, false, nil
 	}
 
@@ -66,4 +67,9 @@ func control(file *os.File, operation func(int) error) error {
 	err = raw.Control(func(fd uintptr) { operationErr = operation(int(fd)) })
 
 	return errors.Join(err, operationErr)
+}
+
+// readInputSettings runs inside control, while fd is held by the caller.
+func readInputSettings(fd int, settings *unix.Termios) error {
+	return ioctlInner(uintptr(fd), inputTermiosGet, unsafe.Pointer(settings)) // #nosec G103 G115 -- Live termios buffer and a descriptor held by control.
 }

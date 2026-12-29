@@ -72,6 +72,11 @@ func (t *unixTerminal) Start(ctx context.Context, command Command) (*Process, er
 		return nil, t.recoverFailedStart(err)
 	}
 
+	// Wait keeps cmd alive for the lifetime of the child. Drop references to
+	// launch data now that exec has copied it, without modifying caller slices.
+	cmd.Args, cmd.Env = nil, nil
+	cmd.Path, cmd.Dir = "", ""
+
 	t.started = true
 	t.process = cmd.Process
 	_ = t.slave.Close()

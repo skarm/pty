@@ -26,18 +26,18 @@ func Interrupt(ctx context.Context, master *os.File) error {
 	})
 }
 
-func readInputTermios(master, slave *os.File, _ *os.Process) (*unix.Termios, error) {
+func readInputTermios(master, slave *os.File, _ *os.Process) (unix.Termios, error) {
 	// TCGETS is served by the slave's line discipline. After Start, reopen
 	// the slave only for this query so it does not keep the terminal alive.
 	if slave == nil {
 		name, err := ptsname(master)
 		if err != nil {
-			return nil, err
+			return unix.Termios{}, err
 		}
 
 		slave, err = os.OpenFile(name, os.O_RDONLY|unix.O_NOCTTY|unix.O_NONBLOCK, 0) // #nosec G304 -- ptsname derives the slave path from the kernel device number.
 		if err != nil {
-			return nil, err
+			return unix.Termios{}, err
 		}
 
 		defer func() { _ = slave.Close() }()

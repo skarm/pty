@@ -19,7 +19,7 @@ const (
 // POSIX terminal disabled-character value from the platform unistd.h.
 const inputEOFDisabled = 255
 
-func readInputTermios(master, _ *os.File, _ *os.Process) (*unix.Termios, error) {
+func readInputTermios(master, _ *os.File, _ *os.Process) (unix.Termios, error) {
 	return readFileTermios(master)
 }
 

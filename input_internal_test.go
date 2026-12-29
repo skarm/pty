@@ -256,3 +256,46 @@ func TestWriteContextWaitsForActiveDeadlineUpdate(t *testing.T) {
 		}
 	})
 }
+
+type shortInputDriver struct {
+	terminalDriver
+	output bytes.Buffer
+	cancel context.CancelFunc
+}
+
+func (d *shortInputDriver) SetWriteDeadline(time.Time) error { return nil }
+
+func (d *shortInputDriver) tryWrite(p []byte) (int, error) {
+	n, err := d.output.Write(p[:3])
+	if d.cancel != nil {
+		d.cancel()
+	}
+	return n, err
+}
+
+func (d *shortInputDriver) Write(p []byte) (int, error) {
+	return d.output.Write(p)
+}
+
+func TestWriteContextAfterShortWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		err        error
+	}{
+		{"resume", "abcdef", nil},
+		{"cancel", "abc", context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			driver := &shortInputDriver{}
+			if tc.err != nil {
+				driver.cancel = cancel
+			}
+			n, err := newTerminal(driver).WriteContext(ctx, []byte("abcdef"))
+			if !errors.Is(err, tc.err) || n != len(tc.want) || driver.output.String() != tc.want {
+				t.Fatalf("write = %d, %v, output = %q", n, err, driver.output.String())
+			}
+		})
+	}
+}

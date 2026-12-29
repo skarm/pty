@@ -4,6 +4,7 @@ package pty_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"runtime"
@@ -117,4 +118,28 @@ func openEchoTerminal(b *testing.B) *pty.Terminal {
 	}()
 
 	return terminal
+}
+
+// BenchmarkSendEOF includes consumption by the slave, so successive iterations
+// always start with an empty canonical input buffer.
+func BenchmarkSendEOF(b *testing.B) {
+	term, err := pty.Open()
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = term.Close() })
+	if err := term.SetMode(pty.Mode{Canonical: true}); err != nil {
+		b.Fatal(err)
+	}
+	_, slave := pty.NativeFiles(term)
+	var buf [1]byte
+	b.ReportAllocs()
+	for b.Loop() {
+		if n, err := term.SendEOF(context.Background()); n != 1 || err != nil {
+			b.Fatalf("SendEOF = %d, %v", n, err)
+		}
+		if n, err := slave.Read(buf[:]); n != 0 || !errors.Is(err, io.EOF) {
+			b.Fatalf("slave read = %d, %v", n, err)
+		}
+	}
 }
